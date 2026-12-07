@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.config import BUILD_VERSION, COMMIT_SHA, ENVIRONMENT, HISTORY_LIMIT
 from app.database import SessionLocal, Calculation, engine, init_db
 from app.engine import evaluate, scientific
+from fastmcp.exceptions import ToolError
 from app.mcp_server import mcp
 from fastmcp import Client
 
@@ -93,7 +94,7 @@ async def ai_calculate(payload:AIRequest,db:Session=Depends(db_session),session:
         data = tool_result.data
         trace('FASTAPI', 'MCP response received', payload=data)
         expression, result, explanation = data['expression'], data['result'], data['explanation']
-    except (ValueError, KeyError, TypeError) as exc:
+    except (ToolError, ValueError, KeyError, TypeError) as exc:
         bad(exc)
     return save(db,session,'ai',expression,result,payload.prompt,explanation)
 
