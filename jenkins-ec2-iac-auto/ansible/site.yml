@@ -1,0 +1,145 @@
+---
+- name: Configure Jenkins controller and CI tools on Ubuntu 24.04
+  hosts: jenkins
+  become: true
+  gather_facts: true
+  pre_tasks:
+    - name: Assert supported OS and architecture
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Ubuntu'
+          - ansible_distribution_version is version('24.04', '==')
+          - ansible_architecture == 'x86_64'
+        fail_msg: "This playbook targets Ubuntu 24.04 x86_64."
+    - name: Install baseline packages
+      ansible.builtin.apt:
+        name: [ca-certificates, curl, gnupg, git, unzip, wget, software-properties-common, fontconfig, openjdk-21-jre, python3-pip, python3-debian]
+        update_cache: true
+        cache_valid_time: 3600
+        state: present
+    - name: Ensure apt keyring directory exists
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+  tasks:
+    - name: Add Docker apt signing key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: '0644'
+    - name: Add Docker apt repository
+      ansible.builtin.apt_repository:
+        repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable"
+        filename: docker
+        state: present
+    - name: Install Docker Engine, Buildx and Compose plugin
+      ansible.builtin.apt:
+        name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+        update_cache: true
+        state: present
+    - name: Start Docker
+      ansible.builtin.systemd_service:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: Add Jenkins 2026 signing key
+      ansible.builtin.get_url:
+        url: https://pkg.jenkins.io/debian-stable/jenkins.io-2026.key
+        dest: /etc/apt/keyrings/jenkins-keyring.asc
+        mode: '0644'
+    - name: Configure Jenkins LTS apt repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian-stable binary/"
+        filename: jenkins
+        state: present
+    - name: Install Jenkins LTS
+      ansible.builtin.apt:
+        name: jenkins
+        update_cache: true
+        state: present
+    - name: Start Jenkins
+      ansible.builtin.systemd_service:
+        name: jenkins
+        enabled: true
+        state: started
+    - name: Add jenkins user to docker group (root-equivalent)
+      ansible.builtin.user:
+        name: jenkins
+        groups: docker
+        append: true
+      when: jenkins_docker_access | bool
+      notify: Restart Jenkins
+
+    - name: Add HashiCorp signing key
+      ansible.builtin.get_url:
+        url: https://apt.releases.hashicorp.com/gpg
+        dest: /tmp/hashicorp.gpg.asc
+        mode: '0644'
+    - name: Install HashiCorp keyring from downloaded key
+      ansible.builtin.shell: "gpg --dearmor < /tmp/hashicorp.gpg.asc > /usr/share/keyrings/hashicorp-archive-keyring.gpg"
+      args:
+        creates: /usr/share/keyrings/hashicorp-archive-keyring.gpg
+    - name: Add Terraform repository
+      ansible.builtin.apt_repository:
+        repo: "deb [arch=amd64 signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com noble main"
+        filename: hashicorp
+        state: present
+    - name: Install Terraform CLI
+      ansible.builtin.apt:
+        name: terraform
+        update_cache: true
+        state: present
+
+    - name: Add Kubernetes apt signing key
+      ansible.builtin.get_url:
+        url: "https://pkgs.k8s.io/core:/stable:/{{ kubernetes_minor }}/deb/Release.key"
+        dest: /tmp/kubernetes-release.asc
+        mode: '0644'
+    - name: Convert Kubernetes apt signing key
+      ansible.builtin.shell: "gpg --dearmor < /tmp/kubernetes-release.asc > /etc/apt/keyrings/kubernetes-apt-keyring.gpg"
+      args:
+        creates: /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+    - name: Add Kubernetes apt repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/{{ kubernetes_minor }}/deb/ /"
+        filename: kubernetes
+        state: present
+    - name: Install kubectl
+      ansible.builtin.apt:
+        name: kubectl
+        update_cache: true
+        state: present
+
+    - name: Download official Helm install script
+      ansible.builtin.get_url:
+        url: https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+        dest: /usr/local/src/get-helm-3
+        mode: '0755'
+    - name: Check existing helm binary
+      ansible.builtin.stat:
+        path: /usr/local/bin/helm
+      register: helm_binary
+    - name: Install Helm 3 using official installer
+      ansible.builtin.command: /usr/local/src/get-helm-3
+      environment:
+        VERIFY_CHECKSUM: 'true'
+      when: not helm_binary.stat.exists
+
+    - name: Verify installed CLI versions
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - "docker --version"
+        - "docker compose version"
+        - "terraform version"
+        - "helm version --short"
+        - "kubectl version --client"
+        - "java -version"
+      register: verify_commands
+      changed_when: false
+  handlers:
+    - name: Restart Jenkins
+      ansible.builtin.systemd_service:
+        name: jenkins
+        state: restarted

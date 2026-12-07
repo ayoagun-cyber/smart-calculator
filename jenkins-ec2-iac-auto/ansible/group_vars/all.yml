@@ -1,0 +1,8 @@
+---
+# Match this to your Kubernetes cluster minor version (kubectl supported skew +/- 1).
+kubernetes_minor: "v1.34"
+# Jenkins LTS + OpenJDK 21. Package versions follow the configured apt repos.
+jenkins_port: 8080
+# WARNING: membership in docker group is root-equivalent. For a classroom controller this is convenient;
+# for production run builds on isolated ephemeral agents rather than the controller.
+jenkins_docker_access: true

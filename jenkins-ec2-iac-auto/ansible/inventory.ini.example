@@ -1,0 +1,2 @@
+[jenkins]
+jenkins-host ansible_host=REPLACE_WITH_PUBLIC_IP ansible_user=ubuntu ansible_ssh_private_key_file=~/.ssh/YOUR_KEY.pem
