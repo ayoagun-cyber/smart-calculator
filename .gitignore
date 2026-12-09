@@ -224,3 +224,6 @@ __marimo__/
 
 # PyCharm project settings
 .idea/
+
+# Python template above ignores lib/, but the frontend keeps real code in src/lib
+!Intelligent-Calculator-Frontend/src/lib/
