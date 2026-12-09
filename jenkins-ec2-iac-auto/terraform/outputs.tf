@@ -7,5 +7,8 @@ output "security_group_id" { value = aws_security_group.jenkins.id }
 output "key_name" { value = aws_key_pair.jenkins.key_name }
 output "detected_client_ip" { value = local.detected_ipv4 }
 output "private_key_path" { value = trimsuffix(pathexpand(var.public_key_path), ".pub") }
-output "jenkins_url" { value = "http://localhost:8080"; description = "Use SSH tunnel; do not expose Jenkins 8080 publicly." }
+output "jenkins_url" {
+  value       = "http://localhost:8080"
+  description = "Use SSH tunnel; do not expose Jenkins 8080 publicly."
+}
 output "ssm_start_session" { value = "aws ssm start-session --target ${aws_instance.jenkins.id} --region ${var.aws_region}" }

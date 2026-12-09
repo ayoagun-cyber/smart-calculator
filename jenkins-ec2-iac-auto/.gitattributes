@@ -1,2 +1,8 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Scripts, Terraform and Ansible files run on Linux, so keep Linux line endings
+*.sh text eol=lf
+*.tf text eol=lf
+*.yml text eol=lf
+*.ini.example text eol=lf
+*.tfvars.example text eol=lf

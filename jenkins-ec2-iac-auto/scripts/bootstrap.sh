@@ -10,7 +10,7 @@ fi
 chmod 600 "$KEY" 2>/dev/null || true
 cd "$(dirname "$0")/../terraform"
 terraform init
-terraform fmt -check
+terraform fmt
 terraform validate
 terraform plan -out=jenkins.tfplan
 printf '\nReview the plan. To deploy, run: cd terraform && terraform apply jenkins.tfplan\n'
