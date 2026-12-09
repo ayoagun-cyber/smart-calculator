@@ -13,6 +13,8 @@ from app.engine import evaluate, scientific
 from fastmcp.exceptions import ToolError
 from app.mcp_server import mcp
 from fastmcp import Client
+from app.agent import AgentLimitError, AgentLimits, AgentProviderError, build_provider, run_agent
+from app.config import AGENT_MAX_PROMPT_CHARS, AGENT_MAX_STEPS, AGENT_MAX_TOKENS, AGENT_MAX_TOOL_CALLS
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -53,6 +55,8 @@ class ScientificRequest(BaseModel):
     angle_mode: str='degrees'
 class AIRequest(BaseModel):
     prompt: str=Field(min_length=1,max_length=500)
+class AgentRequest(BaseModel):
+    prompt: str=Field(min_length=1,max_length=AGENT_MAX_PROMPT_CHARS)
 
 def save(db,session,mode,expression,result,original_input=None,explanation=None):
     trace('DATABASE', 'Saving calculation', mode=mode, expression=expression, result=result, original_input=original_input, explanation=explanation)
@@ -97,6 +101,25 @@ async def ai_calculate(payload:AIRequest,db:Session=Depends(db_session),session:
     except (ToolError, ValueError, KeyError, TypeError) as exc:
         bad(exc)
     return save(db,session,'ai',expression,result,payload.prompt,explanation)
+
+def agent_provider():
+    provider = build_provider()
+    if provider is None:
+        raise HTTPException(status_code=503,detail={"code":"AGENT_NOT_CONFIGURED","message":"The AI agent is not configured on this server."})
+    return provider
+
+@app.post('/api/v1/agent')
+async def agent_calculate(payload:AgentRequest,provider=Depends(agent_provider)):
+    """Agentic calculator: a language model plans the steps, MCP calculator tools do the math."""
+    trace('FASTAPI', 'Agent request received', prompt_chars=len(payload.prompt))
+    limits = AgentLimits(max_steps=AGENT_MAX_STEPS, max_tool_calls=AGENT_MAX_TOOL_CALLS, max_tokens=AGENT_MAX_TOKENS)
+    try:
+        result = await run_agent(payload.prompt, provider, limits)
+    except AgentLimitError as exc:
+        raise HTTPException(status_code=422,detail={"code":"AGENT_LIMIT","message":str(exc)}) from exc
+    except AgentProviderError as exc:
+        raise HTTPException(status_code=502,detail={"code":"AGENT_PROVIDER_ERROR","message":str(exc)}) from exc
+    return {"answer":result.answer,"steps":result.steps,"provider":provider.name,"model":provider.model,"tokens_used":result.tokens_used}
 
 @app.get('/api/v1/history')
 def history(limit:int=Query(30,ge=1,le=100),mode:str|None=None,db:Session=Depends(db_session),session:str=Depends(current_session)):

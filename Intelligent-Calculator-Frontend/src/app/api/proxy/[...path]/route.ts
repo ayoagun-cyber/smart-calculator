@@ -5,7 +5,7 @@ const backend = runtimeEnv.API_INTERNAL_URL || 'http://localhost:8000';
 async function proxy(req: NextRequest, context: { params: Promise<{path: string[]}> }) {
   const {path} = await context.params;
   // Only permit the public API routes used by this application.
-  const permitted = ['api/v1/calculate','api/v1/scientific','api/v1/ai/calculate','api/v1/history','api/v1/version','health/live','health/ready'];
+  const permitted = ['api/v1/calculate','api/v1/scientific','api/v1/ai/calculate','api/v1/agent','api/v1/history','api/v1/version','health/live','health/ready'];
   const pathValue = path.join('/');
   if (!permitted.includes(pathValue) && !/^api\/v1\/history\/[a-f0-9-]{36}$/.test(pathValue)) {
     return NextResponse.json({detail:'Unknown API route'},{status:404});
@@ -18,7 +18,7 @@ async function proxy(req: NextRequest, context: { params: Promise<{path: string[
   const headers = { 'Content-Type':'application/json', 'X-Session-ID':sid, 'X-Request-ID':traceId };
   if (debug) console.log('[NEXT PROXY → FASTAPI]', { traceId, method: req.method, path: pathValue });
   try {
-    const upstream = await fetch(target,{method:req.method,headers,body:['POST','PUT','PATCH'].includes(req.method)?await req.text():undefined,cache:'no-store',signal:AbortSignal.timeout(12000)});
+    const upstream = await fetch(target,{method:req.method,headers,body:['POST','PUT','PATCH'].includes(req.method)?await req.text():undefined,cache:'no-store',signal:AbortSignal.timeout(pathValue==='api/v1/agent'?90000:12000)});
     const body=await upstream.text();
     if (debug) console.log('[FASTAPI → NEXT PROXY]', { traceId, status: upstream.status });
     const response = new NextResponse(body,{status:upstream.status,headers:{'Content-Type':upstream.headers.get('content-type')||'application/json', 'X-Request-ID':traceId}});

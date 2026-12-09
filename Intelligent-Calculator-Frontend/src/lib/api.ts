@@ -1,5 +1,7 @@
 export type Mode = 'basic' | 'scientific' | 'ai';
 export type Calculation = { id: string; mode: Mode; expression: string; result: number; explanation?: string | null; created_at: string; original_input?: string | null };
+export type AgentStep = { tool: string; arguments: Record<string, unknown>; output: { result?: number; error?: string } & Record<string, unknown>; error: boolean };
+export type AgentResponse = { answer: string; steps: AgentStep[]; provider: string; model: string; tokens_used: number };
 export type Version = { version: string; commit: string; environment: string; timestamp: string };
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const traceId = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);

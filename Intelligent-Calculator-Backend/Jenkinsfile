@@ -3,6 +3,8 @@
 //                password is the secret access key. The key needs ECR push.
 //   prod-ssh-key SSH private key. Set the credential username to the prod login
 //                (ubuntu, or ec2-user on Amazon Linux). That user must be able to run Docker.
+//   anthropic-api-key  Secret text. Claude API key for the /api/v1/agent endpoint.
+//                It is written to a 600-permission env file on prod, never to the image or the logs.
 // History is stored in a Postgres container named calculator-db. Its data volume
 // is calculator-db-data, so replacing the API container keeps existing rows.
 
@@ -85,7 +87,8 @@ pipeline {
       steps {
         withCredentials([
           usernamePassword(credentialsId: 'aws-ecr', usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY'),
-          sshUserPrivateKey(credentialsId: 'prod-ssh-key', keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER')
+          sshUserPrivateKey(credentialsId: 'prod-ssh-key', keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER'),
+          string(credentialsId: 'anthropic-api-key', variable: 'ANTHROPIC_API_KEY')
         ]) {
           sh '''#!/usr/bin/env bash
             set -euo pipefail
@@ -111,6 +114,11 @@ pipeline {
 
             ecr_password | ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
               "docker login --username AWS --password-stdin '$ECR_REGISTRY'"
+
+            # Send the agent's settings over SSH stdin (printf is a shell builtin, so the key
+            # never appears in a process list) into a file only the deploy user can read.
+            printf 'LLM_PROVIDER=claude\nLLM_MODEL=claude-haiku-5-5\nANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY" | \
+              ssh "${SSH_OPTS[@]}" "$SSH_TARGET" 'umask 077 && cat > "$HOME/.calculator-backend.env"'
 
             ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
               "COMMIT_SHA=$(printf '%q' "$SHORT_SHA") IMAGE_SHA=$(printf '%q' "$IMAGE_SHA") IMAGE_LATEST=$(printf '%q' "$IMAGE_LATEST") CONTAINER_NAME=$(printf '%q' "$CONTAINER_NAME") HOST_PORT=$(printf '%q' "$HOST_PORT") ECR_REGISTRY=$(printf '%q' "$ECR_REGISTRY") bash -s" <<'REMOTE'
@@ -168,6 +176,7 @@ docker run -d \
   -e APP_ENV=production \
   -e "COMMIT_SHA=${COMMIT_SHA}" \
   -e BUILD_VERSION=1.0.0 \
+  --env-file "$HOME/.calculator-backend.env" \
   "$IMAGE_SHA"
 if docker inspect calculator-frontend >/dev/null 2>&1; then
   docker network connect calculator calculator-frontend >/dev/null 2>&1 || true
