@@ -20,11 +20,11 @@ Browser ──► Next.js frontend ──► /api/proxy ──► FastAPI backen
                                                      └── FastMCP tools (for MCP clients)
 
 Jenkins on AWS EC2 (Terraform + Ansible)
-   └── builds, tests, scans (Trivy, pip-audit), pushes Docker images, deploys to Kubernetes staging
+   └── builds Docker images, pushes them to Amazon ECR, deploys them as containers
 ```
 
 - The browser only talks to the frontend. A server-side proxy route forwards requests to the backend, so no backend address or secret is exposed to the browser.
-- Each app ships with a Dockerfile, Kubernetes manifests (`k8s/base.yaml`), a Jenkinsfile and a rollback script.
+- Each app ships with a Dockerfile, a Jenkinsfile, Kubernetes manifests (`k8s/base.yaml`) and a rollback script.
 
 ## Running it locally
 
@@ -48,12 +48,47 @@ Then open http://localhost:3000.
 
 **Infrastructure:** see [`jenkins-ec2-iac-auto/README.md`](jenkins-ec2-iac-auto/README.md). Note that it creates real, billable AWS resources.
 
+## CI/CD pipeline
+
+Every change is built and deployed by Jenkins, running on an EC2 server that is itself created from code.
+
+```
+git push ──► GitHub ──► Jenkins (EC2) ──► docker build ──► Amazon ECR ──► deploy over SSH ──► health check
+```
+
+**1. Provision the server (Terraform).** [`jenkins-ec2-iac-auto/terraform`](jenkins-ec2-iac-auto/terraform) builds a dedicated VPC, public subnet, internet gateway, route table, security group, IAM role for SSM, SSH key pair and an Ubuntu 24.04 EC2 instance (encrypted disk, IMDSv2 required).
+
+**2. Configure it (Ansible).** [`jenkins-ec2-iac-auto/ansible/site.yml`](jenkins-ec2-iac-auto/ansible/site.yml) installs Jenkins LTS, Java 21, Docker, Terraform, kubectl and Helm.
+
+**3. Run the pipelines (Jenkins).** There is one pipeline job per app, each pointing at its own Jenkinsfile in this repo:
+
+| Job | Script path | Stages |
+|---|---|---|
+| `calculator-backend` | `Intelligent-Calculator-Backend/Jenkinsfile` | Checkout → build image → push to ECR → deploy API + PostgreSQL → `/health/ready` check |
+| `calculator-frontend` | `Intelligent-Calculator-Frontend/Jenkinsfile` | Checkout → build image → push to ECR → deploy web app → HTTP check |
+
+Images are tagged with both the commit SHA and `latest`, so any deploy can be traced back to the exact commit. The containers share a Docker network, and the frontend reaches the API by container name.
+
+**Security choices**
+
+- The Jenkins UI (port 8080) is **never exposed**. It is reached through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 ...`
+- SSH and the app ports (3000, 8000) are open only to the operator's own IP (`/32`), detected automatically by Terraform.
+- Jenkins pushes images with a dedicated IAM user limited to ECR, not with admin credentials.
+- AWS keys and the deploy SSH key live only in the Jenkins credential store, never in the repo.
+- ECR scans every image for known vulnerabilities on push.
+
+**Lessons learned building it**
+
+- A Python `.gitignore` template ignores `lib/` folders, which silently kept frontend code out of the repo. It worked locally and only failed in CI.
+- Windows line endings break Bash scripts and Terraform on Linux, so `.gitattributes` now forces LF for those files.
+- Running the build and the deploy on one host as two different Linux users needs per-user lock files.
+
 ## Skills this project covers
 
 - Building a REST API with FastAPI and testing it with Pytest
 - A modern React/Next.js frontend in TypeScript
-- Containerizing apps with Docker and deploying them to Kubernetes
-- CI/CD pipelines in Jenkins, including security scanning with Trivy and pip-audit
+- Containerizing apps with Docker and storing images in Amazon ECR
+- CI/CD pipelines in Jenkins, from git push to a health-checked deploy on AWS
 - Infrastructure as code with Terraform, and configuration management with Ansible
 - Network security basics: locked-down security groups, SSH tunneling, and AWS SSM instead of open ports
 
