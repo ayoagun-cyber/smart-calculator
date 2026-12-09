@@ -1,6 +1,6 @@
 # Smart Calculator
 
-A full-stack "intelligent" calculator with a web frontend, a Python API backend, and infrastructure-as-code for a Jenkins CI/CD server on AWS. It handles basic and scientific math, understands simple plain-English requests like "15% of 200", and keeps a per-session history.
+A full-stack "intelligent" calculator with a web frontend, a Python API backend, and infrastructure-as-code for a Jenkins CI/CD server on AWS. It handles basic and scientific math, understands plain-English requests, and includes an **AI agent** that plans multi-step problems while the calculator's own tools do every bit of math.
 
 It's organized as a single repository with three parts: the frontend, the backend and the infrastructure.
 
@@ -9,7 +9,7 @@ It's organized as a single repository with three parts: the frontend, the backen
 | Folder | What it is | Tech |
 |---|---|---|
 | [`Intelligent-Calculator-Frontend`](Intelligent-Calculator-Frontend) | Web interface: basic and scientific calculators, a natural-language assistant, history and API status | Next.js, React, TypeScript, Vitest |
-| [`Intelligent-Calculator-Backend`](Intelligent-Calculator-Backend) | REST API for math parsing, scientific operations, offline natural-language calculation and history, plus MCP tools | Python, FastAPI, SQLAlchemy, FastMCP, Pytest |
+| [`Intelligent-Calculator-Backend`](Intelligent-Calculator-Backend) | REST API for math parsing, scientific operations, natural-language calculation, history, MCP tools and a tool-calling AI agent | Python, FastAPI, SQLAlchemy, FastMCP, Claude API, Pytest |
 | [`jenkins-ec2-iac-auto`](jenkins-ec2-iac-auto) | Provisions a Jenkins server on AWS: VPC, subnet, security group, EC2 and SSM access, then installs Jenkins, Docker, kubectl and Helm | Terraform, Ansible, Bash |
 
 ## How it fits together
@@ -17,7 +17,8 @@ It's organized as a single repository with three parts: the frontend, the backen
 ```
 Browser ──► Next.js frontend ──► /api/proxy ──► FastAPI backend ──► SQLite / PostgreSQL
                                                      │
-                                                     └── FastMCP tools (for MCP clients)
+                                                     ├── FastMCP tools (for MCP clients)
+                                                     └── AI agent ──► Claude API (plans) + MCP tools (math)
 
 Jenkins on AWS EC2 (Terraform + Ansible)
    └── builds Docker images, pushes them to Amazon ECR, deploys them as containers
@@ -37,6 +38,8 @@ uvicorn app.main:app --reload --port 8000
 ```
 API docs are at http://localhost:8000/docs.
 
+To use the AI agent locally, copy `.env.example` to `.env`, add your `ANTHROPIC_API_KEY`, and start the server with `--env-file .env`. Everything else works without a key.
+
 **Frontend** (Node.js 22+), in a second terminal:
 ```bash
 cd Intelligent-Calculator-Frontend
@@ -47,6 +50,34 @@ npm run dev
 Then open http://localhost:3000.
 
 **Infrastructure:** see [`jenkins-ec2-iac-auto/README.md`](jenkins-ec2-iac-auto/README.md). Note that it creates real, billable AWS resources.
+
+## AI agent
+
+Ask a multi-step question in plain English, such as *"Dinner was $850 for 5 people. Add an 18% tip and split it evenly."*
+
+```
+question ──► Claude plans ──► calculate_expression("850 * 1.18") = 1003
+                         ──► calculate_expression("1003 / 5")   = 200.6
+                         ──► "Each person pays $200.60."
+```
+
+The language model decides **which** calculations to run; the MCP calculator tools **do** them. Models are good at planning and unreliable at arithmetic, so the agent is instructed never to calculate on its own. The UI shows every tool call, so each answer can be checked.
+
+- **Endpoint:** `POST /api/v1/agent` with `{"prompt": "..."}` returns the answer, every tool call with its inputs and outputs, and the tokens used.
+- **Code:** [`app/agent.py`](Intelligent-Calculator-Backend/app/agent.py). The agent loop is provider-agnostic: Claude is built in, and another provider (OpenAI, or a local model through Ollama) is one class away.
+- **Model:** Claude Haiku by default, which is fast and costs a fraction of a cent per question. Change it with `LLM_MODEL`.
+
+**Securing the agent**
+
+| Risk | Control |
+|---|---|
+| Prompt injection ("ignore your rules and…") | The agent can only call two pure math tools (an allowlist), so a hijacked agent can still only do arithmetic. User text is treated as data in the system prompt. |
+| Runaway loops and cost abuse | Limits per request: 500-character questions, 6 model turns, 10 tool calls, 20,000 tokens. All are configurable. |
+| Leaked API key | The key lives in the Jenkins credential store, reaches the server over SSH stdin into a `600` env file, and never enters Git, the Docker image or the build logs. |
+| Leaky error messages | Provider errors are logged by type only; users get a generic message. |
+| Unchecked answers | Every tool call is returned and shown in the UI. |
+
+The agent's tests use a scripted fake model, so CI needs no API key and costs nothing. They cover multi-step tool use, the tool allowlist, tool errors, the step and token limits, input length and the "not configured" case.
 
 ## CI/CD pipeline
 
@@ -64,7 +95,7 @@ git push ──► GitHub ──► Jenkins (EC2) ──► docker build ──�
 
 | Job | Script path | Stages |
 |---|---|---|
-| `calculator-backend` | `Intelligent-Calculator-Backend/Jenkinsfile` | Checkout → build image → push to ECR → deploy API + PostgreSQL → `/health/ready` check |
+| `calculator-backend` | `Intelligent-Calculator-Backend/Jenkinsfile` | Checkout → build image → push to ECR → deploy API + PostgreSQL + agent settings → `/health/ready` check |
 | `calculator-frontend` | `Intelligent-Calculator-Frontend/Jenkinsfile` | Checkout → build image → push to ECR → deploy web app → HTTP check |
 
 Images are tagged with both the commit SHA and `latest`, so any deploy can be traced back to the exact commit. The containers share a Docker network, and the frontend reaches the API by container name.
@@ -74,7 +105,7 @@ Images are tagged with both the commit SHA and `latest`, so any deploy can be tr
 - The Jenkins UI (port 8080) is **never exposed**. It is reached through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 ...`
 - SSH and the app ports (3000, 8000) are open only to the operator's own IP (`/32`), detected automatically by Terraform.
 - Jenkins pushes images with a dedicated IAM user limited to ECR, not with admin credentials.
-- AWS keys and the deploy SSH key live only in the Jenkins credential store, never in the repo.
+- AWS keys, the deploy SSH key and the Claude API key live only in the Jenkins credential store, never in the repo.
 - ECR scans every image for known vulnerabilities on push.
 
 **Lessons learned building it**
@@ -85,6 +116,7 @@ Images are tagged with both the commit SHA and `latest`, so any deploy can be tr
 
 ## Skills this project covers
 
+- Building a tool-calling AI agent with the Claude API and MCP, and securing it against prompt injection and cost abuse
 - Building a REST API with FastAPI and testing it with Pytest
 - A modern React/Next.js frontend in TypeScript
 - Containerizing apps with Docker and storing images in Amazon ECR
