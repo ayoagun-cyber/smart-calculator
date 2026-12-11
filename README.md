@@ -81,32 +81,46 @@ The agent's tests use a scripted fake model, so CI needs no API key and costs no
 
 ## CI/CD pipeline
 
-Every change is built and deployed by Jenkins, running on an EC2 server that is itself created from code.
+Every push to `main` is tested, built and deployed automatically. The build server and the production server are separate EC2 instances, and both are created from code.
 
 ```
-git push ──► GitHub ──► Jenkins (EC2) ──► docker build ──► Amazon ECR ──► deploy over SSH ──► health check
+git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test ─► build ─► Amazon ECR
+                                                │
+                                                └─ deploy over SSH (private network) ─► Prod server ─► health check
 ```
 
-**1. Provision the server (Terraform).** [`jenkins-ec2-iac-auto/terraform`](jenkins-ec2-iac-auto/terraform) builds a dedicated VPC, public subnet, internet gateway, route table, security group, IAM role for SSM, SSH key pair and an Ubuntu 24.04 EC2 instance (encrypted disk, IMDSv2 required).
+| | Jenkins server (build only) | Prod server (runs the app) |
+|---|---|---|
+| Private IP | `10.42.1.138` | `10.42.1.20` |
+| Public IP | Fixed (Elastic IP) | Fixed (Elastic IP) |
+| Runs | Jenkins, Docker, build tools | Docker: frontend, backend, PostgreSQL |
+| Inbound | SSH from the admin IP only | SSH from the Jenkins security group and the admin IP; app ports from the admin IP |
 
-**2. Configure it (Ansible).** [`jenkins-ec2-iac-auto/ansible/site.yml`](jenkins-ec2-iac-auto/ansible/site.yml) installs Jenkins LTS, Java 21, Docker, Terraform, kubectl and Helm.
+**1. Provision the infrastructure (Terraform).** [`jenkins-ec2-iac-auto/terraform`](jenkins-ec2-iac-auto/terraform) builds a dedicated VPC, public subnet, internet gateway and route table, then two Ubuntu 24.04 servers, each with its own security group, IAM role (SSM access), Elastic IP, encrypted disk and IMDSv2 required. Terraform state is kept in a versioned, encrypted S3 bucket with state locking.
+
+**2. Configure the servers (Ansible).** [`site.yml`](jenkins-ec2-iac-auto/ansible/site.yml) installs Jenkins LTS, Java 21, Docker and build tools on the Jenkins server. [`prod.yml`](jenkins-ec2-iac-auto/ansible/prod.yml) installs **only Docker** on prod and authorizes Jenkins's deploy key, keeping the production attack surface small.
 
 **3. Run the pipelines (Jenkins).** There is one pipeline job per app, each pointing at its own Jenkinsfile in this repo:
 
 | Job | Script path | Stages |
 |---|---|---|
-| `calculator-backend` | `Intelligent-Calculator-Backend/Jenkinsfile` | Checkout → build image → push to ECR → deploy API + PostgreSQL + agent settings → `/health/ready` check |
-| `calculator-frontend` | `Intelligent-Calculator-Frontend/Jenkinsfile` | Checkout → build image → push to ECR → deploy web app → HTTP check |
+| `calculator-backend` | `Intelligent-Calculator-Backend/Jenkinsfile` | Checkout → **test (pytest)** → build image → push to ECR → deploy API + PostgreSQL + agent settings to prod → `/health/ready` check |
+| `calculator-frontend` | `Intelligent-Calculator-Frontend/Jenkinsfile` | Checkout → **test (typecheck + Vitest)** → build image → push to ECR → deploy web app to prod → HTTP check |
 
-Every push is picked up automatically: Jenkins polls GitHub every 5 minutes, runs the tests, and only builds and deploys if they pass.
-Images are tagged with both the commit SHA and `latest`, so any deploy can be traced back to the exact commit. The containers share a Docker network, and the frontend reaches the API by container name.
+- **Automatic:** Jenkins polls GitHub every 5 minutes (outbound only, so Jenkins stays private) and starts a build when there is a new commit.
+- **Tests gate the deploy:** tests run in throwaway containers before anything is built. If one fails, nothing is pushed or deployed, and prod keeps running the last good version.
+- **Traceable:** images are tagged with both the commit SHA and `latest`, so any deploy can be traced back to the exact commit.
+- On prod, the containers share a Docker network, and the frontend reaches the API by container name.
 
 **Security choices**
 
-- The Jenkins UI (port 8080) is **never exposed**. It is reached through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 ...`
-- SSH and the app ports (3000, 8000) are open only to the operator's own IP (`/32`), detected automatically by Terraform.
+- **Build and production are separated.** A compromise of the build server is not direct control of production, and production secrets (like the Claude API key) never sit on the build server.
+- The Jenkins server has **no inbound ports except SSH from the admin IP**. Its UI (port 8080) is reached through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 ...`
+- Prod accepts SSH **only from the Jenkins security group** (deploys) and the admin IP. App ports are open only to the admin IP (`/32`), detected automatically by Terraform.
 - Jenkins pushes images with a dedicated IAM user limited to ECR, not with admin credentials.
 - AWS keys, the deploy SSH key and the Claude API key live only in the Jenkins credential store, never in the repo.
+- Locally, the Claude key is loaded from a Bitwarden vault at startup, never stored on disk.
+- **Secrets are blocked from the repo twice:** a gitleaks pre-commit hook on the laptop, and GitHub push protection on the server side.
 - ECR scans every image for known vulnerabilities on push.
 
 **Lessons learned building it**
@@ -114,6 +128,7 @@ Images are tagged with both the commit SHA and `latest`, so any deploy can be tr
 - A Python `.gitignore` template ignores `lib/` folders, which silently kept frontend code out of the repo. It worked locally and only failed in CI.
 - Windows line endings break Bash scripts and Terraform on Linux, so `.gitattributes` now forces LF for those files.
 - Running the build and the deploy on one host as two different Linux users needs per-user lock files.
+- A stopped EC2 instance reports no public IP, and Terraform planned to rebuild the whole server over it. Reading every plan before applying caught it; a `lifecycle { ignore_changes }` rule now prevents it.
 
 ## Skills this project covers
 
