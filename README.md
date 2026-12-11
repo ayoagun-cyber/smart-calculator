@@ -98,6 +98,7 @@ git push ──► GitHub ──► Jenkins (EC2) ──► docker build ──�
 | `calculator-backend` | `Intelligent-Calculator-Backend/Jenkinsfile` | Checkout → build image → push to ECR → deploy API + PostgreSQL + agent settings → `/health/ready` check |
 | `calculator-frontend` | `Intelligent-Calculator-Frontend/Jenkinsfile` | Checkout → build image → push to ECR → deploy web app → HTTP check |
 
+Every push is picked up automatically: Jenkins polls GitHub every 5 minutes, runs the tests, and only builds and deploys if they pass.
 Images are tagged with both the commit SHA and `latest`, so any deploy can be traced back to the exact commit. The containers share a Docker network, and the frontend reaches the API by container name.
 
 **Security choices**
