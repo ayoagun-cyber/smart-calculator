@@ -22,7 +22,11 @@ async function proxy(req: NextRequest, context: { params: Promise<{path: string[
     const body=await upstream.text();
     if (debug) console.log('[FASTAPI → NEXT PROXY]', { traceId, status: upstream.status });
     const response = new NextResponse(body,{status:upstream.status,headers:{'Content-Type':upstream.headers.get('content-type')||'application/json', 'X-Request-ID':traceId}});
-    if (!req.cookies.has('calculator_sid')) response.cookies.set('calculator_sid',sid,{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',path:'/',maxAge:60*60*24*7});
+    // Browsers drop Secure cookies on plain-HTTP sites, so only set Secure when the visitor is on HTTPS
+    // (directly, or through an HTTPS reverse proxy that sets X-Forwarded-Proto). Otherwise every request
+    // would get a new session and History would always look empty.
+    const isHttps = req.nextUrl.protocol === 'https:' || req.headers.get('x-forwarded-proto') === 'https';
+    if (!req.cookies.has('calculator_sid')) response.cookies.set('calculator_sid',sid,{httpOnly:true,sameSite:'lax',secure:isHttps,path:'/',maxAge:60*60*24*7});
     return response;
   } catch {
     if (debug) console.log('[NEXT PROXY] Upstream unavailable', { traceId });
