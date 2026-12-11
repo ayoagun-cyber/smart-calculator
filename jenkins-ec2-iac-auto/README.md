@@ -12,6 +12,20 @@ Creates **its own AWS VPC, internet gateway, public subnet, route table, securit
 
 The provisioning bootstrap runs `ssh-keygen` to create an Ed25519 SSH key pair at `~/.ssh/intelligent-calculator-jenkins` (private) and `~/.ssh/intelligent-calculator-jenkins.pub` (public), **only if the pair does not already exist**. Terraform then uses `aws_key_pair.jenkins` to register the public key as an EC2 Key Pair, and the EC2 instance references that key pair. The generated AWS key-pair name is available through `terraform output -raw key_name`. The private key is not uploaded to AWS or stored in Terraform state. Do not delete the private key.
 
+## 0. One-time: create the Terraform state bucket
+
+Terraform state is stored in S3 (see the `backend "s3"` block in `terraform/versions.tf`), so it is versioned, encrypted, locked during changes and usable from any machine. Terraform needs the bucket before it can run, so create it once with the AWS CLI. Bucket names are global, so change the name (here and in `versions.tf`) if you use a different AWS account.
+
+```bash
+BUCKET=smart-calc-tfstate-983829774214
+aws s3api create-bucket --bucket "$BUCKET" --region us-east-1
+aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled
+aws s3api put-public-access-block --bucket "$BUCKET" \
+  --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+```
+
+The bucket is deliberately **not** managed by this Terraform project, so `terraform destroy` never deletes the record of what it built.
+
 ## 1. Provision (on your own workstation)
 
 ```bash

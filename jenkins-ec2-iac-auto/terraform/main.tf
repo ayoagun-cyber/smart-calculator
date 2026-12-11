@@ -155,4 +155,19 @@ resource "aws_instance" "jenkins" {
   }
   tags       = merge(var.tags, { Name = var.name, Project = "intelligent-calculator", Role = "jenkins" })
   depends_on = [aws_route_table_association.public]
+
+  # AWS reports this as false while the instance is stopped, which Terraform would
+  # treat as a change that forces rebuilding the whole server. Never replace for it.
+  lifecycle {
+    ignore_changes = [associate_public_ip_address]
+  }
+}
+
+# Fixed public IP that survives stop/start, so the tunnel command, app URL and
+# (later) the domain name never change. Released automatically on terraform destroy.
+resource "aws_eip" "jenkins" {
+  domain     = "vpc"
+  instance   = aws_instance.jenkins.id
+  tags       = merge(var.tags, { Name = "${var.name}-eip" })
+  depends_on = [aws_internet_gateway.lab]
 }
