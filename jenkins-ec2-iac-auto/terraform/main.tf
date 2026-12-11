@@ -99,7 +99,7 @@ resource "aws_vpc_security_group_ingress_rule" "jenkins" {
 }
 resource "aws_vpc_security_group_ingress_rule" "web" {
   for_each          = local.web_ingress
-  security_group_id = aws_security_group.jenkins.id
+  security_group_id = aws_security_group.prod.id # the app now lives on prod
   cidr_ipv4         = each.value.cidr
   from_port         = each.value.port
   to_port           = each.value.port
@@ -108,7 +108,7 @@ resource "aws_vpc_security_group_ingress_rule" "web" {
 }
 resource "aws_vpc_security_group_ingress_rule" "applications" {
   for_each          = local.app_ingress
-  security_group_id = aws_security_group.jenkins.id
+  security_group_id = aws_security_group.prod.id # the app now lives on prod
   cidr_ipv4         = each.value.cidr
   from_port         = each.value.port
   to_port           = each.value.port
@@ -159,7 +159,7 @@ resource "aws_instance" "jenkins" {
   # AWS reports this as false while the instance is stopped, which Terraform would
   # treat as a change that forces rebuilding the whole server. Never replace for it.
   lifecycle {
-    ignore_changes = [associate_public_ip_address]
+    ignore_changes = [associate_public_ip_address, ami]
   }
 }
 

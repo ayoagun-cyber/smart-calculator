@@ -59,3 +59,16 @@ variable "tags" {
   type    = map(string)
   default = { Environment = "training", Owner = "platform-class" }
 }
+variable "prod_instance_type" {
+  type    = string
+  default = "t3.small"
+}
+variable "prod_private_ip" {
+  type        = string
+  default     = "10.42.1.20"
+  description = "Fixed private IP of the prod server; the Jenkinsfiles deploy to it."
+}
+variable "prod_root_volume_gb" {
+  type    = number
+  default = 30
+}

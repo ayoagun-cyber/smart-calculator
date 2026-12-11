@@ -12,3 +12,6 @@ output "jenkins_url" {
   description = "Use SSH tunnel; do not expose Jenkins 8080 publicly."
 }
 output "ssm_start_session" { value = "aws ssm start-session --target ${aws_instance.jenkins.id} --region ${var.aws_region}" }
+output "prod_instance_id" { value = aws_instance.prod.id }
+output "prod_public_ip" { value = aws_eip.prod.public_ip }
+output "prod_private_ip" { value = aws_instance.prod.private_ip }
