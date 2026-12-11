@@ -10,6 +10,11 @@
 
 pipeline {
   agent { label 'docker-node-kubectl' }
+  triggers {
+    // Check GitHub every ~5 minutes and build automatically when there is a new commit.
+    // Outbound only, so Jenkins stays private (no inbound webhook needed).
+    pollSCM('H/5 * * * *')
+  }
   options {
     timestamps()
     disableConcurrentBuilds()
@@ -32,6 +37,21 @@ pipeline {
           env.IMAGE_SHA = "${env.ECR_REGISTRY}/${env.ECR_REPOSITORY}:${env.SHORT_SHA}"
           env.IMAGE_LATEST = "${env.ECR_REGISTRY}/${env.ECR_REPOSITORY}:latest"
         }
+      }
+    }
+
+    stage('Test') {
+      // Runs the full pytest suite in a clean Python container. If any test fails,
+      // the pipeline stops here and nothing is built or deployed.
+      // The source is mounted read-only and copied, so the test run never writes into the workspace.
+      steps {
+        sh '''#!/usr/bin/env bash
+          set -euo pipefail
+          docker run --rm \
+            -v "$WORKSPACE/Intelligent-Calculator-Backend:/src:ro" \
+            python:3.12-slim \
+            sh -c 'cp -r /src /tmp/app && cd /tmp/app && pip install --quiet --no-cache-dir ".[dev]" && pytest -q -p no:cacheprovider'
+        '''
       }
     }
 

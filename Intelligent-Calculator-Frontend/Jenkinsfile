@@ -8,6 +8,11 @@
 
 pipeline {
   agent { label 'docker-node-kubectl' }
+  triggers {
+    // Check GitHub every ~5 minutes and build automatically when there is a new commit.
+    // Outbound only, so Jenkins stays private (no inbound webhook needed).
+    pollSCM('H/5 * * * *')
+  }
   options {
     timestamps()
     disableConcurrentBuilds()
@@ -30,6 +35,21 @@ pipeline {
           env.IMAGE_SHA = "${env.ECR_REGISTRY}/${env.ECR_REPOSITORY}:${env.SHORT_SHA}"
           env.IMAGE_LATEST = "${env.ECR_REGISTRY}/${env.ECR_REPOSITORY}:latest"
         }
+      }
+    }
+
+    stage('Test') {
+      // Type-checks and runs the Vitest suite in a clean Node container. If anything fails,
+      // the pipeline stops here and nothing is built or deployed.
+      // The source is mounted read-only and copied, so the test run never writes into the workspace.
+      steps {
+        sh '''#!/usr/bin/env bash
+          set -euo pipefail
+          docker run --rm \
+            -v "$WORKSPACE/Intelligent-Calculator-Frontend:/src:ro" \
+            node:22-alpine \
+            sh -c 'cp -r /src /tmp/app && cd /tmp/app && npm ci --no-audit --no-fund && npm run typecheck && npm test'
+        '''
       }
     }
 
