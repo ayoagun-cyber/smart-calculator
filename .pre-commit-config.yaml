@@ -1,0 +1,7 @@
+# Runs before every commit on your machine.
+# Set up once with:  pip install pre-commit  &&  pre-commit install
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0   # run "pre-commit autoupdate" to move to the newest release
+    hooks:
+      - id: gitleaks   # blocks the commit if it finds an API key, password or private key
