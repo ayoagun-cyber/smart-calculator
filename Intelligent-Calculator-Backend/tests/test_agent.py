@@ -130,3 +130,64 @@ def test_agent_not_configured_returns_503(client, monkeypatch):
 @pytest.fixture
 def anyio_backend():
     return 'asyncio'
+
+
+# ---------------------------------------------------------------- rate limiting
+import app.main as main_module
+from app.ratelimit import AgentRateLimiter, RateLimited
+
+
+@pytest.fixture(autouse=True)
+def fresh_rate_limiter(monkeypatch):
+    """Each test starts with empty counters (and generous default limits)."""
+    monkeypatch.setattr(main_module, 'agent_rate_limiter', AgentRateLimiter(100, 1000, 10000))
+
+
+def ask(client, session, prompt='2+2'):
+    return client.post('/api/v1/agent', json={'prompt': prompt}, headers={'X-Session-ID': session})
+
+
+def test_per_session_rate_limit(client, monkeypatch):
+    monkeypatch.setattr(main_module, 'agent_rate_limiter', AgentRateLimiter(2, 1000, 10000))
+    use_provider(FakeProvider([]))
+    assert ask(client, 'alice').status_code == 200
+    assert ask(client, 'alice').status_code == 200
+    r = ask(client, 'alice')
+    assert r.status_code == 429
+    assert r.json()['detail']['code'] == 'AGENT_RATE_LIMITED'
+    assert int(r.headers['Retry-After']) >= 1
+    # Another visitor has their own budget.
+    assert ask(client, 'bob').status_code == 200
+
+
+def test_server_wide_daily_limit(client, monkeypatch):
+    monkeypatch.setattr(main_module, 'agent_rate_limiter', AgentRateLimiter(100, 1000, 3))
+    use_provider(FakeProvider([]))
+    for user in ('a', 'b', 'c'):
+        assert ask(client, user).status_code == 200
+    # A brand-new session can't get around the shared budget.
+    assert ask(client, 'd').status_code == 429
+
+
+def test_window_slides_and_refusals_are_free():
+    now = [1000.0]
+    limiter = AgentRateLimiter(2, 1000, 10000, clock=lambda: now[0])
+    limiter.check_and_record('s')
+    limiter.check_and_record('s')
+    with pytest.raises(RateLimited) as exc:
+        limiter.check_and_record('s')
+    assert exc.value.retry_after == 61
+    with pytest.raises(RateLimited):
+        limiter.check_and_record('s')  # refused again; refusals don't extend the wait
+    now[0] += 61
+    limiter.check_and_record('s')  # the minute has passed
+
+
+def test_limits_apply_before_any_model_call(client, monkeypatch):
+    monkeypatch.setattr(main_module, 'agent_rate_limiter', AgentRateLimiter(1, 1000, 10000))
+    provider = FakeProvider([])
+    use_provider(provider)
+    ask(client, 'eve', 'first')
+    provider.prompt = None
+    assert ask(client, 'eve', 'second').status_code == 429
+    assert provider.prompt is None  # the model was never contacted

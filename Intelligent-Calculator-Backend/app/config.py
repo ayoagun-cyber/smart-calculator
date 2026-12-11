@@ -10,3 +10,7 @@ AGENT_MAX_PROMPT_CHARS = int(os.getenv("AGENT_MAX_PROMPT_CHARS", "500"))
 AGENT_MAX_STEPS = int(os.getenv("AGENT_MAX_STEPS", "6"))
 AGENT_MAX_TOOL_CALLS = int(os.getenv("AGENT_MAX_TOOL_CALLS", "10"))
 AGENT_MAX_TOKENS = int(os.getenv("AGENT_MAX_TOKENS", "20000"))
+# Rate limits for the agent (each question costs money).
+AGENT_RATE_PER_MINUTE = int(os.getenv("AGENT_RATE_PER_MINUTE", "5"))
+AGENT_RATE_PER_DAY = int(os.getenv("AGENT_RATE_PER_DAY", "50"))
+AGENT_RATE_GLOBAL_PER_DAY = int(os.getenv("AGENT_RATE_GLOBAL_PER_DAY", "500"))

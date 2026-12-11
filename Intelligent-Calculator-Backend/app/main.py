@@ -15,6 +15,8 @@ from app.mcp_server import mcp
 from fastmcp import Client
 from app.agent import AgentLimitError, AgentLimits, AgentProviderError, build_provider, run_agent
 from app.config import AGENT_MAX_PROMPT_CHARS, AGENT_MAX_STEPS, AGENT_MAX_TOKENS, AGENT_MAX_TOOL_CALLS
+from app.config import AGENT_RATE_GLOBAL_PER_DAY, AGENT_RATE_PER_DAY, AGENT_RATE_PER_MINUTE
+from app.ratelimit import AgentRateLimiter, RateLimited
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -102,6 +104,8 @@ async def ai_calculate(payload:AIRequest,db:Session=Depends(db_session),session:
         bad(exc)
     return save(db,session,'ai',expression,result,payload.prompt,explanation)
 
+agent_rate_limiter = AgentRateLimiter(AGENT_RATE_PER_MINUTE, AGENT_RATE_PER_DAY, AGENT_RATE_GLOBAL_PER_DAY)
+
 def agent_provider():
     provider = build_provider()
     if provider is None:
@@ -109,9 +113,18 @@ def agent_provider():
     return provider
 
 @app.post('/api/v1/agent')
-async def agent_calculate(payload:AgentRequest,provider=Depends(agent_provider)):
+async def agent_calculate(payload:AgentRequest,provider=Depends(agent_provider),session:str=Depends(current_session)):
     """Agentic calculator: a language model plans the steps, MCP calculator tools do the math."""
     trace('FASTAPI', 'Agent request received', prompt_chars=len(payload.prompt))
+    # Checked before the model is called, so a refused request costs nothing.
+    try:
+        agent_rate_limiter.check_and_record(session)
+    except RateLimited as exc:
+        trace('FASTAPI', 'Agent rate limited', rule=exc.rule.name)
+        minutes = (exc.retry_after + 59) // 60
+        wait = f"{exc.retry_after} seconds" if exc.retry_after < 120 else f"{minutes} minutes"
+        raise HTTPException(status_code=429,headers={"Retry-After":str(exc.retry_after)},
+                            detail={"code":"AGENT_RATE_LIMITED","message":f"You've reached the agent's {exc.rule.name}. Try again in {wait}."}) from exc
     limits = AgentLimits(max_steps=AGENT_MAX_STEPS, max_tool_calls=AGENT_MAX_TOOL_CALLS, max_tokens=AGENT_MAX_TOKENS)
     try:
         result = await run_agent(payload.prompt, provider, limits)

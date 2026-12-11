@@ -4,7 +4,10 @@
 //   prod-ssh-key SSH private key. Set the credential username to the prod login
 //                (ubuntu, or ec2-user on Amazon Linux). That user must be able to run Docker.
 //   anthropic-api-key  Secret text. Claude API key for the /api/v1/agent endpoint.
+//   postgres-password  Secret text. Database password (letters and digits only, e.g. from `openssl rand -hex 24`).
+//                Each deploy re-applies it, so changing the credential rotates the password.
 //                It is written to a 600-permission env file on prod, never to the image or the logs.
+// Secrets reach prod only as 600-permission env files sent over SSH stdin.
 // History is stored in a Postgres container named calculator-db. Its data volume
 // is calculator-db-data, so replacing the API container keeps existing rows.
 
@@ -108,7 +111,8 @@ pipeline {
         withCredentials([
           usernamePassword(credentialsId: 'aws-ecr', usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY'),
           sshUserPrivateKey(credentialsId: 'prod-ssh-key', keyFileVariable: 'SSH_KEY', usernameVariable: 'SSH_USER'),
-          string(credentialsId: 'anthropic-api-key', variable: 'ANTHROPIC_API_KEY')
+          string(credentialsId: 'anthropic-api-key', variable: 'ANTHROPIC_API_KEY'),
+          string(credentialsId: 'postgres-password', variable: 'POSTGRES_PASSWORD')
         ]) {
           sh '''#!/usr/bin/env bash
             set -euo pipefail
@@ -135,10 +139,13 @@ pipeline {
             ecr_password | ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
               "docker login --username AWS --password-stdin '$ECR_REGISTRY'"
 
-            # Send the agent's settings over SSH stdin (printf is a shell builtin, so the key
-            # never appears in a process list) into a file only the deploy user can read.
-            printf 'LLM_PROVIDER=claude\nLLM_MODEL=claude-haiku-5-5\nANTHROPIC_API_KEY=%s\n' "$ANTHROPIC_API_KEY" | \
+            # Send secrets over SSH stdin (printf is a shell builtin, so they never appear in a
+            # process list) into files only the deploy user can read.
+            printf 'LLM_PROVIDER=claude\nLLM_MODEL=claude-haiku-5-5\nANTHROPIC_API_KEY=%s\nDATABASE_URL=postgresql+psycopg://calculator:%s@calculator-db:5432/calculator\n' \
+              "$ANTHROPIC_API_KEY" "$POSTGRES_PASSWORD" | \
               ssh "${SSH_OPTS[@]}" "$SSH_TARGET" 'umask 077 && cat > "$HOME/.calculator-backend.env"'
+            printf 'POSTGRES_PASSWORD=%s\n' "$POSTGRES_PASSWORD" | \
+              ssh "${SSH_OPTS[@]}" "$SSH_TARGET" 'umask 077 && cat > "$HOME/.calculator-db.env"'
 
             ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
               "COMMIT_SHA=$(printf '%q' "$SHORT_SHA") IMAGE_SHA=$(printf '%q' "$IMAGE_SHA") IMAGE_LATEST=$(printf '%q' "$IMAGE_LATEST") CONTAINER_NAME=$(printf '%q' "$CONTAINER_NAME") HOST_PORT=$(printf '%q' "$HOST_PORT") ECR_REGISTRY=$(printf '%q' "$ECR_REGISTRY") bash -s" <<'REMOTE'
@@ -170,7 +177,7 @@ if ! docker inspect calculator-db >/dev/null 2>&1; then
     --restart unless-stopped \
     -e POSTGRES_DB=calculator \
     -e POSTGRES_USER=calculator \
-    -e POSTGRES_PASSWORD=classroom-only-change-me \
+    --env-file "$HOME/.calculator-db.env" \
     -v calculator-db-data:/var/lib/postgresql/data \
     postgres:16-alpine
 else
@@ -186,13 +193,18 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 test "$ready" = 1
+# Re-apply the password from Jenkins on every deploy. This also replaces the old placeholder
+# password on an existing database without losing data. Sent via stdin, not the command line.
+DB_PASSWORD="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$HOME/.calculator-db.env")"
+printf "ALTER USER calculator WITH PASSWORD '%s';\n" "$DB_PASSWORD" | \
+  docker exec -i calculator-db psql -q -v ON_ERROR_STOP=1 -U calculator -d calculator >/dev/null
+unset DB_PASSWORD
 docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
 docker run -d \
   --name "$CONTAINER_NAME" \
   --network calculator \
   --restart unless-stopped \
   -p "${HOST_PORT}:8000" \
-  -e DATABASE_URL=postgresql+psycopg://calculator:classroom-only-change-me@calculator-db:5432/calculator \
   -e APP_ENV=production \
   -e "COMMIT_SHA=${COMMIT_SHA}" \
   -e BUILD_VERSION=1.0.0 \
