@@ -61,12 +61,20 @@ def test_multi_step_bill_split(client):
         ModelTurn(text="With an 18% tip the bill is $1003, so each person pays $200.60."),
     ])
     use_provider(provider)
-    r = client.post('/api/v1/agent', json={'prompt': 'Split $850 between 5 people with an 18% tip'})
+    headers = {'X-Session-ID': 'bill-split'}
+    r = client.post('/api/v1/agent', json={'prompt': 'Split $850 between 5 people with an 18% tip'}, headers=headers)
     assert r.status_code == 200
     body = r.json()
     assert [s['output']['result'] for s in body['steps']] == [1003, 200.6]
     assert '200.60' in body['answer']
     assert body['provider'] == 'fake'
+    assert body['result'] == 200.6 and body['id']
+    # The answer is saved to History with the question and the final calculation.
+    history = client.get('/api/v1/history', headers=headers).json()
+    assert history[0]['mode'] == 'ai'
+    assert history[0]['result'] == 200.6
+    assert history[0]['expression'] == '1003 / 5'
+    assert history[0]['original_input'].startswith('Split $850')
 
 
 def test_agent_only_sees_math_tools(client):
@@ -119,12 +127,49 @@ def test_prompt_length_is_limited(client):
     assert client.post('/api/v1/agent', json={'prompt': 'x' * 501}).status_code == 422
 
 
-def test_agent_not_configured_returns_503(client, monkeypatch):
+def test_falls_back_to_rules_when_no_model_is_configured(client, monkeypatch):
     monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
     monkeypatch.setenv('LLM_PROVIDER', 'claude')
-    r = client.post('/api/v1/agent', json={'prompt': '2+2'})
+    headers = {'X-Session-ID': 'no-model'}
+    r = client.post('/api/v1/agent', json={'prompt': '15% of 200'}, headers=headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert body['provider'] == 'rules' and body['result'] == 30
+    assert body['fallback_reason'] == 'not_configured'
+    assert client.get('/api/v1/history', headers=headers).json()[0]['result'] == 30
+
+
+def test_no_model_and_rules_cant_answer_returns_503(client, monkeypatch):
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    monkeypatch.setenv('LLM_PROVIDER', 'claude')
+    r = client.post('/api/v1/agent', json={'prompt': 'who won the game?'})
     assert r.status_code == 503
     assert r.json()['detail']['code'] == 'AGENT_NOT_CONFIGURED'
+
+
+def test_falls_back_to_rules_when_provider_is_down(client):
+    from app.agent import AgentProviderError
+
+    class Down(FakeConversation):
+        async def next_turn(self):
+            raise AgentProviderError("The AI provider is unavailable right now.")
+
+    class DownProvider(FakeProvider):
+        def conversation(self, system, prompt, tools):
+            return Down([], [])
+
+    use_provider(DownProvider([]))
+    body = client.post('/api/v1/agent', json={'prompt': '15% of 200'}).json()
+    assert body['provider'] == 'rules' and body['result'] == 30
+    assert body['fallback_reason'] == 'provider_error'
+
+
+def test_answer_without_calculation_is_not_saved(client):
+    use_provider(FakeProvider([ModelTurn(text="I can only help with math.")]))
+    headers = {'X-Session-ID': 'off-topic'}
+    body = client.post('/api/v1/agent', json={'prompt': 'tell me a joke'}, headers=headers).json()
+    assert body['result'] is None and body['id'] is None
+    assert client.get('/api/v1/history', headers=headers).json() == []
 
 
 @pytest.fixture
@@ -143,7 +188,7 @@ def fresh_rate_limiter(monkeypatch):
     monkeypatch.setattr(main_module, 'agent_rate_limiter', AgentRateLimiter(100, 1000, 10000))
 
 
-def ask(client, session, prompt='2+2'):
+def ask(client, session, prompt='tell me a joke'):  # the rules engine can't answer this
     return client.post('/api/v1/agent', json={'prompt': prompt}, headers={'X-Session-ID': session})
 
 
@@ -158,6 +203,17 @@ def test_per_session_rate_limit(client, monkeypatch):
     assert int(r.headers['Retry-After']) >= 1
     # Another visitor has their own budget.
     assert ask(client, 'bob').status_code == 200
+
+
+def test_rate_limited_visitor_still_gets_simple_answers(client, monkeypatch):
+    monkeypatch.setattr(main_module, 'agent_rate_limiter', AgentRateLimiter(1, 1000, 10000))
+    provider = FakeProvider([])
+    use_provider(provider)
+    assert ask(client, 'carol').status_code == 200
+    provider.prompt = None
+    r = ask(client, 'carol', '15% of 200')  # over the limit, but the free rules engine can answer
+    assert r.status_code == 200 and r.json()['provider'] == 'rules' and r.json()['result'] == 30
+    assert provider.prompt is None  # the model was not called
 
 
 def test_server_wide_daily_limit(client, monkeypatch):

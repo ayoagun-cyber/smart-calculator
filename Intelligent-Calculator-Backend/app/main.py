@@ -9,7 +9,7 @@ from sqlalchemy import select, delete, text
 from sqlalchemy.orm import Session
 from app.config import BUILD_VERSION, COMMIT_SHA, ENVIRONMENT, HISTORY_LIMIT
 from app.database import SessionLocal, Calculation, engine, init_db
-from app.engine import evaluate, scientific
+from app.engine import evaluate, scientific, interpret
 from fastmcp.exceptions import ToolError
 from app.mcp_server import mcp
 from fastmcp import Client
@@ -107,32 +107,82 @@ async def ai_calculate(payload:AIRequest,db:Session=Depends(db_session),session:
 agent_rate_limiter = AgentRateLimiter(AGENT_RATE_PER_MINUTE, AGENT_RATE_PER_DAY, AGENT_RATE_GLOBAL_PER_DAY)
 
 def agent_provider():
-    provider = build_provider()
-    if provider is None:
-        raise HTTPException(status_code=503,detail={"code":"AGENT_NOT_CONFIGURED","message":"The AI agent is not configured on this server."})
-    return provider
+    """The configured model provider, or None. None is fine: the assistant falls back to rules."""
+    return build_provider()
+
+def _describe_step(step):
+    args = step.get("arguments") or {}
+    if "expression" in args:
+        return str(args["expression"])
+    if "operation" in args:
+        extra = f", {args['second']}" if args.get("second") is not None else ""
+        return f"{args['operation']}({args.get('value')}{extra})"
+    return step.get("tool", "calculation")
+
+def _final_calculation(steps):
+    """The last successful tool call: its expression and numeric result, for History."""
+    for step in reversed(steps):
+        output = step.get("output") or {}
+        if not step.get("error") and isinstance(output.get("result"), (int, float)):
+            return _describe_step(step), float(output["result"])
+    return None, None
+
+def _rules_answer(prompt, reason):
+    """Free, offline fallback: the deterministic rules engine handles common phrasings."""
+    expression, result, explanation = interpret(prompt)
+    trace('FASTAPI', 'Assistant answered by rules', reason=reason)
+    steps = [{"tool": "rules", "arguments": {"expression": expression}, "output": {"result": result}, "error": False}]
+    return {"answer": explanation, "steps": steps, "provider": "rules", "model": "built-in", "tokens_used": 0, "fallback_reason": reason}
 
 @app.post('/api/v1/agent')
-async def agent_calculate(payload:AgentRequest,provider=Depends(agent_provider),session:str=Depends(current_session)):
-    """Agentic calculator: a language model plans the steps, MCP calculator tools do the math."""
-    trace('FASTAPI', 'Agent request received', prompt_chars=len(payload.prompt))
-    # Checked before the model is called, so a refused request costs nothing.
-    try:
-        agent_rate_limiter.check_and_record(session)
-    except RateLimited as exc:
-        trace('FASTAPI', 'Agent rate limited', rule=exc.rule.name)
-        minutes = (exc.retry_after + 59) // 60
-        wait = f"{exc.retry_after} seconds" if exc.retry_after < 120 else f"{minutes} minutes"
-        raise HTTPException(status_code=429,headers={"Retry-After":str(exc.retry_after)},
-                            detail={"code":"AGENT_RATE_LIMITED","message":f"You've reached the agent's {exc.rule.name}. Try again in {wait}."}) from exc
-    limits = AgentLimits(max_steps=AGENT_MAX_STEPS, max_tool_calls=AGENT_MAX_TOOL_CALLS, max_tokens=AGENT_MAX_TOKENS)
-    try:
-        result = await run_agent(payload.prompt, provider, limits)
-    except AgentLimitError as exc:
-        raise HTTPException(status_code=422,detail={"code":"AGENT_LIMIT","message":str(exc)}) from exc
-    except AgentProviderError as exc:
-        raise HTTPException(status_code=502,detail={"code":"AGENT_PROVIDER_ERROR","message":str(exc)}) from exc
-    return {"answer":result.answer,"steps":result.steps,"provider":provider.name,"model":provider.model,"tokens_used":result.tokens_used}
+async def agent_calculate(payload:AgentRequest,provider=Depends(agent_provider),session:str=Depends(current_session),db:Session=Depends(db_session)):
+    """The AI Assistant. A language model plans the steps and MCP calculator tools do the math.
+    If the model is unavailable (not configured, rate limited or down), the free rules engine answers
+    instead, so common questions like "15% of 200" keep working. Answers are saved to History."""
+    trace('FASTAPI', 'Assistant request received', prompt_chars=len(payload.prompt))
+    fallback_reason = None
+    if provider is None:
+        fallback_reason = "not_configured"
+    else:
+        # Checked before the model is called, so a refused request costs nothing.
+        try:
+            agent_rate_limiter.check_and_record(session)
+        except RateLimited as exc:
+            trace('FASTAPI', 'Agent rate limited', rule=exc.rule.name)
+            minutes = (exc.retry_after + 59) // 60
+            wait = f"{exc.retry_after} seconds" if exc.retry_after < 120 else f"{minutes} minutes"
+            fallback_reason = "rate_limited"
+            limited = HTTPException(status_code=429,headers={"Retry-After":str(exc.retry_after)},
+                                    detail={"code":"AGENT_RATE_LIMITED","message":f"You've reached the AI assistant's {exc.rule.name}. Try again in {wait}, or ask a simple question like '15% of 200'."})
+
+    if fallback_reason is None:
+        limits = AgentLimits(max_steps=AGENT_MAX_STEPS, max_tool_calls=AGENT_MAX_TOOL_CALLS, max_tokens=AGENT_MAX_TOKENS)
+        try:
+            result = await run_agent(payload.prompt, provider, limits)
+            response = {"answer":result.answer,"steps":result.steps,"provider":provider.name,"model":provider.model,"tokens_used":result.tokens_used}
+        except AgentLimitError as exc:
+            raise HTTPException(status_code=422,detail={"code":"AGENT_LIMIT","message":str(exc)}) from exc
+        except AgentProviderError as exc:
+            fallback_reason = "provider_error"
+            unavailable = exc
+
+    if fallback_reason is not None:
+        try:
+            response = _rules_answer(payload.prompt, fallback_reason)
+        except ValueError as exc:
+            if fallback_reason == "rate_limited":
+                raise limited from exc
+            if fallback_reason == "provider_error":
+                raise HTTPException(status_code=502,detail={"code":"AGENT_PROVIDER_ERROR","message":str(unavailable)}) from exc
+            raise HTTPException(status_code=503,detail={"code":"AGENT_NOT_CONFIGURED","message":"The AI model isn't available on this server, and the basic assistant only understands questions like '15% of 200' or 'divide 850 among 5'."}) from exc
+
+    expression, value = _final_calculation(response["steps"])
+    response["result"] = value
+    response["id"] = None
+    if value is not None:
+        saved = save(db, session, 'ai', expression, value, payload.prompt, response["answer"])
+        response["id"] = saved["id"]
+    return response
 
 @app.get('/api/v1/history')
 def history(limit:int=Query(30,ge=1,le=100),mode:str|None=None,db:Session=Depends(db_session),session:str=Depends(current_session)):
