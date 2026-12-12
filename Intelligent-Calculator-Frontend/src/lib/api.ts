@@ -1,7 +1,9 @@
 export type Mode = 'basic' | 'scientific' | 'ai';
 export type Calculation = { id: string; mode: Mode; expression: string; result: number; explanation?: string | null; created_at: string; original_input?: string | null };
 export type AgentStep = { tool: string; arguments: Record<string, unknown>; output: { result?: number; error?: string } & Record<string, unknown>; error: boolean };
-export type AgentResponse = { answer: string; steps: AgentStep[]; provider: string; model: string; tokens_used: number };
+// provider is 'rules' when the free built-in engine answered instead of the AI model
+// (fallback_reason says why). result is the final number, also saved to History when present.
+export type AgentResponse = { answer: string; steps: AgentStep[]; provider: string; model: string; tokens_used: number; result: number | null; id: string | null; fallback_reason?: string };
 export type Version = { version: string; commit: string; environment: string; timestamp: string };
 export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const traceId = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2);
