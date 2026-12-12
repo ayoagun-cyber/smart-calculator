@@ -1,0 +1,33 @@
+# Managed by Ansible (prod.yml). Edit the template, not this file.
+#
+# Caddy terminates HTTPS and forwards to the frontend container on this host.
+# The certificate is a free Let's Encrypt certificate for the server's IP address.
+# Let's Encrypt issues IP-address certificates only under its "shortlived" profile
+# (valid ~6 days), and Caddy renews them automatically well before they expire.
+
+{
+	# Browsers don't send a server name (SNI) when you browse to a bare IP address, and on EC2
+	# the public Elastic IP is translated to the private IP, so Caddy can't tell which
+	# certificate to use. This tells it: when no name is given, use the public-IP certificate.
+	default_sni {{ ansible_host }}
+}
+
+{{ ansible_host }} {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Caddy adds X-Forwarded-Proto: https, which tells the app to mark its cookie Secure.
+	reverse_proxy 127.0.0.1:3000
+}

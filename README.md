@@ -72,7 +72,7 @@ The language model decides **which** calculations to run; the MCP calculator too
 | Risk | Control |
 |---|---|
 | Prompt injection ("ignore your rules and…") | The agent can only call two pure math tools (an allowlist), so a hijacked agent can still only do arithmetic. User text is treated as data in the system prompt. |
-| Runaway loops and cost abuse | Limits per request: 500-character questions, 6 model turns, 10 tool calls, 20,000 tokens. All are configurable. |
+| Runaway loops and cost abuse | Limits per request: 500-character questions, 6 model turns, 10 tool calls, 20,000 tokens. Rate limits: 5 questions a minute and 50 a day per visitor, plus a hard cap of 500 a day for the whole server. Limits are checked before the model is called, so a refused request costs nothing. All are configurable. |
 | Leaked API key | The key lives in the Jenkins credential store, reaches the server over SSH stdin into a `600` env file, and never enters Git, the Docker image or the build logs. |
 | Leaky error messages | Provider errors are logged by type only; users get a generic message. |
 | Unchecked answers | Every tool call is returned and shown in the UI. |
@@ -118,7 +118,7 @@ git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test 
 - The Jenkins server has **no inbound ports except SSH from the admin IP**. Its UI (port 8080) is reached through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 ...`
 - Prod accepts SSH **only from the Jenkins security group** (deploys) and the admin IP. App ports are open only to the admin IP (`/32`), detected automatically by Terraform.
 - Jenkins pushes images with a dedicated IAM user limited to ECR, not with admin credentials.
-- AWS keys, the deploy SSH key and the Claude API key live only in the Jenkins credential store, never in the repo.
+- AWS keys, the deploy SSH key, the Claude API key and the database password live only in the Jenkins credential store, never in the repo. They reach prod over SSH stdin into `600`-permission env files and are injected at container start; images contain no secrets. Each deploy re-applies the database password, so rotating it needs no code change.
 - Locally, the Claude key is loaded from a Bitwarden vault at startup, never stored on disk.
 - **Secrets are blocked from the repo twice:** a gitleaks pre-commit hook on the laptop, and GitHub push protection on the server side.
 - ECR scans every image for known vulnerabilities on push.
@@ -128,6 +128,7 @@ git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test 
 - A Python `.gitignore` template ignores `lib/` folders, which silently kept frontend code out of the repo. It worked locally and only failed in CI.
 - Windows line endings break Bash scripts and Terraform on Linux, so `.gitattributes` now forces LF for those files.
 - Running the build and the deploy on one host as two different Linux users needs per-user lock files.
+- The session cookie was marked `Secure` in production, but prod was still plain HTTP, so browsers silently dropped it. Every request got a new session: History looked empty and the per-visitor rate limit never triggered. Neither bug appeared locally, because dev mode didn't set the flag. The cookie is now `Secure` whenever the visitor is actually on HTTPS.
 - A stopped EC2 instance reports no public IP, and Terraform planned to rebuild the whole server over it. Reading every plan before applying caught it; a `lifecycle { ignore_changes }` rule now prevents it.
 
 ## Skills this project covers

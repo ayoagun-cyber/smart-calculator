@@ -135,7 +135,7 @@ docker run -d \
   --name "$CONTAINER_NAME" \
   --network calculator \
   --restart unless-stopped \
-  -p "${HOST_PORT}:3000" \
+  -p "127.0.0.1:${HOST_PORT}:3000" \
   -e API_INTERNAL_URL=http://calculator-backend:8000 \
   "$IMAGE_SHA"
 ok=0

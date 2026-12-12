@@ -204,7 +204,7 @@ docker run -d \
   --name "$CONTAINER_NAME" \
   --network calculator \
   --restart unless-stopped \
-  -p "${HOST_PORT}:8000" \
+  -p "127.0.0.1:${HOST_PORT}:8000" \
   -e APP_ENV=production \
   -e "COMMIT_SHA=${COMMIT_SHA}" \
   -e BUILD_VERSION=1.0.0 \

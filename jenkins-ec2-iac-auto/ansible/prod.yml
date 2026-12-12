@@ -62,3 +62,50 @@
     - name: Verify Docker
       ansible.builtin.command: docker --version
       changed_when: false
+
+    # ---------------------------------------------------------------- HTTPS (Caddy)
+    - name: Add Caddy apt signing key
+      ansible.builtin.get_url:
+        url: https://dl.cloudsmith.io/public/caddy/stable/gpg.key
+        dest: /tmp/caddy-stable.asc
+        mode: '0644'
+    - name: Install Caddy keyring
+      ansible.builtin.shell: "gpg --dearmor < /tmp/caddy-stable.asc > /usr/share/keyrings/caddy-stable-archive-keyring.gpg"
+      args:
+        creates: /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+    - name: Add Caddy apt repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.gpg] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main"
+        filename: caddy-stable
+        state: present
+    - name: Install Caddy
+      ansible.builtin.apt:
+        name: caddy
+        update_cache: true
+        state: present
+    - name: Configure Caddy (HTTPS on the server's public IP)
+      ansible.builtin.template:
+        src: templates/Caddyfile.j2
+        dest: /etc/caddy/Caddyfile
+        owner: root
+        group: caddy
+        mode: '0640'
+        validate: "caddy validate --adapter caddyfile --config %s"
+      notify: Reload Caddy
+    - name: Start Caddy
+      ansible.builtin.systemd_service:
+        name: caddy
+        enabled: true
+        state: started
+    - name: Show Caddy version
+      ansible.builtin.command: caddy version
+      register: caddy_version
+      changed_when: false
+    - name: Caddy version
+      ansible.builtin.debug:
+        msg: "{{ caddy_version.stdout }}"
+  handlers:
+    - name: Reload Caddy
+      ansible.builtin.systemd_service:
+        name: caddy
+        state: reloaded

@@ -31,10 +31,6 @@ locals {
     for pair in setproduct([80, 443], var.web_cidrs) :
     "${pair[0]}-${pair[1]}" => { port = pair[0], cidr = pair[1] }
   }
-  app_ingress = {
-    for pair in setproduct([3000, 8000], local.effective_app_cidrs) :
-    "${pair[0]}-${pair[1]}" => { port = pair[0], cidr = pair[1] }
-  }
 }
 
 resource "aws_vpc" "lab" {
@@ -105,15 +101,6 @@ resource "aws_vpc_security_group_ingress_rule" "web" {
   to_port           = each.value.port
   ip_protocol       = "tcp"
   description       = "HTTP/HTTPS"
-}
-resource "aws_vpc_security_group_ingress_rule" "applications" {
-  for_each          = local.app_ingress
-  security_group_id = aws_security_group.prod.id # the app now lives on prod
-  cidr_ipv4         = each.value.cidr
-  from_port         = each.value.port
-  to_port           = each.value.port
-  ip_protocol       = "tcp"
-  description       = "Next.js/FastAPI"
 }
 resource "aws_vpc_security_group_egress_rule" "ipv4" {
   security_group_id = aws_security_group.jenkins.id
