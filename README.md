@@ -99,7 +99,7 @@ git push ─► GitHub ── signed webhook (HTTPS) ─► Jenkins server ─�
 | Private IP | `10.42.1.138` | `10.42.1.20` |
 | Public IP | Fixed (Elastic IP) | Fixed (Elastic IP) |
 | Runs | Jenkins, Docker, build tools | Caddy (HTTPS) and Docker: frontend, backend, PostgreSQL |
-| Inbound | **443 from GitHub's webhook IPs only** (one path: `/github-webhook/`); 80 for certificate renewal; SSH from the admin IP | **443 (HTTPS)** and 80 (redirect to HTTPS) from anywhere; SSH from the Jenkins security group and the admin IP |
+| Inbound | **443 from GitHub's webhook IPs only** (one path: `/github-webhook/`); 80 for certificate renewal; **no SSH** (admin access via AWS Session Manager) | **443 (HTTPS)** and 80 (redirect to HTTPS) from anywhere; SSH from the Jenkins security group and the admin IP |
 
 **1. Provision the infrastructure (Terraform).** [`jenkins-ec2-iac-auto/terraform`](jenkins-ec2-iac-auto/terraform) builds a dedicated VPC, public subnet, internet gateway and route table, then two Ubuntu 24.04 servers, each with its own security group, IAM role (SSM access), Elastic IP, encrypted disk and IMDSv2 required. Terraform state is kept in a versioned, encrypted S3 bucket with state locking.
 
@@ -122,7 +122,7 @@ git push ─► GitHub ── signed webhook (HTTPS) ─► Jenkins server ─�
 
 - **Build and production are separated.** A compromise of the build server is not direct control of production, and production secrets (like the Claude API key) never sit on the build server.
 - **The webhook is guarded by three locks.** (1) Network: port 443 on the Jenkins server is open only to GitHub's published webhook IP ranges, which Terraform reads from GitHub's API on every run. (2) Application: Caddy forwards only `POST /github-webhook/` (1 MB limit) and answers 404 to everything else, so the Jenkins UI and login are never exposed. (3) Authenticity: GitHub signs each delivery with a shared secret (HMAC) that Jenkins verifies. A delivery can only say "check for new code"; Jenkins then fetches the code from GitHub itself.
-- The Jenkins UI (port 8080) is reached only through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 ...`
+- **No SSH port on the Jenkins server.** Admin access (the Jenkins UI, shell, Ansible) goes through **AWS Session Manager**: the server's SSM agent keeps an outbound connection to AWS, and sessions are authorized by IAM and logged, so nothing connects in. The UI is a Session Manager port-forward to `localhost:8080`; Ansible uses SSH carried inside Session Manager. A Terraform break-glass switch (`-var jenkins_public_ssh=true`) can reopen SSH from the admin IP in an emergency.
 - **HTTPS is the only way into the app.** Caddy terminates TLS on prod with a free Let's Encrypt certificate issued for the server's IP address (Let's Encrypt's six-day "shortlived" profile, renewed automatically), adds security headers, and forwards to the app. Port 80 only redirects to HTTPS.
 - The app containers are bound to `127.0.0.1`, so they can't be reached from the network even if a firewall rule were opened by mistake; ports 3000 and 8000 are also closed in the security group. API docs are reached through an SSH tunnel.
 - Prod accepts SSH **only from the Jenkins security group** (deploys) and the admin IP (`/32`), detected automatically by Terraform.
