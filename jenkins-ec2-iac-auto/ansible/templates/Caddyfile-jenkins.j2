@@ -1,0 +1,38 @@
+# Managed by Ansible (site.yml). Edit the template, not this file.
+#
+# Caddy on the Jenkins server exposes exactly ONE thing to the internet: GitHub's
+# webhook endpoint. The Jenkins UI, login and API stay unreachable from outside
+# (use the SSH tunnel for those). The firewall only lets GitHub's IPs reach 443.
+
+{
+	# Browsers and clients send no server name (SNI) for an IP address, and the Elastic IP
+	# is NAT-ed to a private IP, so tell Caddy which certificate to use by default.
+	default_sni {{ ansible_host }}
+}
+
+{{ ansible_host }} {
+	tls {
+		issuer acme {
+			profile shortlived
+			# 443 is open only to GitHub, so Let's Encrypt validates over port 80 instead.
+			disable_tlsalpn_challenge
+		}
+	}
+
+	@github_webhook {
+		method POST
+		path /github-webhook/
+	}
+
+	handle @github_webhook {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	# Everything else: as if nothing were here.
+	handle {
+		respond 404
+	}
+}

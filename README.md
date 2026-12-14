@@ -38,7 +38,7 @@ uvicorn app.main:app --reload --port 8000
 ```
 API docs are at http://localhost:8000/docs.
 
-To use the AI agent locally, copy `.env.example` to `.env`, add your `ANTHROPIC_API_KEY`, and start the server with `--env-file .env`. Everything else works without a key.
+To use the AI assistant with Claude locally, store your Claude API key in Bitwarden (item `smart-calculator-anthropic`) and start the backend with `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run-backend.ps1` instead. The script loads the key into memory only, never onto disk. Without a key, the assistant still answers common questions with its built-in rules engine.
 
 **Frontend** (Node.js 22+), in a second terminal:
 ```bash
@@ -51,9 +51,9 @@ Then open http://localhost:3000.
 
 **Infrastructure:** see [`jenkins-ec2-iac-auto/README.md`](jenkins-ec2-iac-auto/README.md). Note that it creates real, billable AWS resources.
 
-## AI agent
+## AI assistant
 
-Ask a multi-step question in plain English, such as *"Dinner was $850 for 5 people. Add an 18% tip and split it evenly."*
+The **AI Assistant** tab is powered by a tool-calling agent. Ask a multi-step question in plain English, such as *"Dinner was $850 for 5 people. Add an 18% tip and split it evenly."*
 
 ```
 question ──► Claude plans ──► calculate_expression("850 * 1.18") = 1003
@@ -62,6 +62,9 @@ question ──► Claude plans ──► calculate_expression("850 * 1.18") = 1
 ```
 
 The language model decides **which** calculations to run; the MCP calculator tools **do** them. Models are good at planning and unreliable at arithmetic, so the agent is instructed never to calculate on its own. The UI shows every tool call, so each answer can be checked.
+
+- **Saved to History:** each answer is stored with the question and the final calculation.
+- **Graceful fallback:** if the model isn't configured, is down, or the visitor has reached the rate limit, a free, offline **rules engine** answers instead, so common questions like *"15% of 200"* keep working. The UI says when this happened.
 
 - **Endpoint:** `POST /api/v1/agent` with `{"prompt": "..."}` returns the answer, every tool call with its inputs and outputs, and the tokens used.
 - **Code:** [`app/agent.py`](Intelligent-Calculator-Backend/app/agent.py). The agent loop is provider-agnostic: Claude is built in, and another provider (OpenAI, or a local model through Ollama) is one class away.
@@ -93,12 +96,12 @@ git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test 
 |---|---|---|
 | Private IP | `10.42.1.138` | `10.42.1.20` |
 | Public IP | Fixed (Elastic IP) | Fixed (Elastic IP) |
-| Runs | Jenkins, Docker, build tools | Docker: frontend, backend, PostgreSQL |
-| Inbound | SSH from the admin IP only | SSH from the Jenkins security group and the admin IP; app ports from the admin IP |
+| Runs | Jenkins, Docker, build tools | Caddy (HTTPS) and Docker: frontend, backend, PostgreSQL |
+| Inbound | SSH from the admin IP only | **443 (HTTPS)** and 80 (redirect to HTTPS) from anywhere; SSH from the Jenkins security group and the admin IP |
 
 **1. Provision the infrastructure (Terraform).** [`jenkins-ec2-iac-auto/terraform`](jenkins-ec2-iac-auto/terraform) builds a dedicated VPC, public subnet, internet gateway and route table, then two Ubuntu 24.04 servers, each with its own security group, IAM role (SSM access), Elastic IP, encrypted disk and IMDSv2 required. Terraform state is kept in a versioned, encrypted S3 bucket with state locking.
 
-**2. Configure the servers (Ansible).** [`site.yml`](jenkins-ec2-iac-auto/ansible/site.yml) installs Jenkins LTS, Java 21, Docker and build tools on the Jenkins server. [`prod.yml`](jenkins-ec2-iac-auto/ansible/prod.yml) installs **only Docker** on prod and authorizes Jenkins's deploy key, keeping the production attack surface small.
+**2. Configure the servers (Ansible).** [`site.yml`](jenkins-ec2-iac-auto/ansible/site.yml) installs Jenkins LTS, Java 21, Docker and build tools on the Jenkins server. [`prod.yml`](jenkins-ec2-iac-auto/ansible/prod.yml) installs **only Docker and Caddy** on prod and authorizes Jenkins's deploy key, keeping the production attack surface small.
 
 **3. Run the pipelines (Jenkins).** There is one pipeline job per app, each pointing at its own Jenkinsfile in this repo:
 
@@ -116,7 +119,9 @@ git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test 
 
 - **Build and production are separated.** A compromise of the build server is not direct control of production, and production secrets (like the Claude API key) never sit on the build server.
 - The Jenkins server has **no inbound ports except SSH from the admin IP**. Its UI (port 8080) is reached through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 ...`
-- Prod accepts SSH **only from the Jenkins security group** (deploys) and the admin IP. App ports are open only to the admin IP (`/32`), detected automatically by Terraform.
+- **HTTPS is the only way into the app.** Caddy terminates TLS on prod with a free Let's Encrypt certificate issued for the server's IP address (Let's Encrypt's six-day "shortlived" profile, renewed automatically), adds security headers, and forwards to the app. Port 80 only redirects to HTTPS.
+- The app containers are bound to `127.0.0.1`, so they can't be reached from the network even if a firewall rule were opened by mistake; ports 3000 and 8000 are also closed in the security group. API docs are reached through an SSH tunnel.
+- Prod accepts SSH **only from the Jenkins security group** (deploys) and the admin IP (`/32`), detected automatically by Terraform.
 - Jenkins pushes images with a dedicated IAM user limited to ECR, not with admin credentials.
 - AWS keys, the deploy SSH key, the Claude API key and the database password live only in the Jenkins credential store, never in the repo. They reach prod over SSH stdin into `600`-permission env files and are injected at container start; images contain no secrets. Each deploy re-applies the database password, so rotating it needs no code change.
 - Locally, the Claude key is loaded from a Bitwarden vault at startup, never stored on disk.
@@ -129,6 +134,7 @@ git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test 
 - Windows line endings break Bash scripts and Terraform on Linux, so `.gitattributes` now forces LF for those files.
 - Running the build and the deploy on one host as two different Linux users needs per-user lock files.
 - The session cookie was marked `Secure` in production, but prod was still plain HTTP, so browsers silently dropped it. Every request got a new session: History looked empty and the per-visitor rate limit never triggered. Neither bug appeared locally, because dev mode didn't set the flag. The cookie is now `Secure` whenever the visitor is actually on HTTPS.
+- HTTPS on a bare IP failed even after the certificate was issued: browsers send no server name (SNI) for an IP address, and on EC2 the Elastic IP is 1:1 NAT-ed to a private IP, so Caddy couldn't pick a certificate. Setting `default_sni` to the public IP fixed it.
 - A stopped EC2 instance reports no public IP, and Terraform planned to rebuild the whole server over it. Reading every plan before applying caught it; a `lifecycle { ignore_changes }` rule now prevents it.
 
 ## Skills this project covers
