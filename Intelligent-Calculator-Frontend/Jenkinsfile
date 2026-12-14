@@ -9,9 +9,10 @@
 pipeline {
   agent { label 'docker-node-kubectl' }
   triggers {
-    // Check GitHub every ~5 minutes and build automatically when there is a new commit.
-    // Outbound only, so Jenkins stays private (no inbound webhook needed).
-    pollSCM('H/5 * * * *')
+    // GitHub calls Jenkins the moment you push (webhook to /github-webhook/, signed with a
+    // shared secret). This replaced polling every 5 minutes. To fall back to polling,
+    // swap this for: pollSCM('H/5 * * * *')
+    githubPush()
   }
   options {
     timestamps()
