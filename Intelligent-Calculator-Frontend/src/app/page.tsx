@@ -1,7 +1,8 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { Calculator, BrainCircuit, FlaskConical, History, Activity, Trash2, RefreshCcw, Copy, Check, Terminal, ArrowRight, Sparkles, Wrench } from 'lucide-react';
-import { AgentResponse, Calculation, Mode, Version, request, prettify } from '@/lib/api';
+import { Calculator, BrainCircuit, FlaskConical, History, Activity, Trash2, RefreshCcw, Copy, Check, Terminal, ArrowRight } from 'lucide-react';
+import { Calculation, Mode, Version, request, prettify } from '@/lib/api';
+import AssistantChat, { ChatSeed } from './AssistantChat';
 type Tab = Mode | 'history' | 'status';
 const keys=['C','(',')','⌫','7','8','9','÷','4','5','6','×','1','2','3','−','0','.','%','+','='];
 const modes: {id:Tab; label:string; icon:React.ReactNode}[]=[
@@ -22,13 +23,7 @@ export default function Home(){
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState('');
  const [copied,setCopied]=useState(false);
- const [agentPrompt,setAgentPrompt]=useState('');
- const [agent,setAgent]=useState<AgentResponse|null>(null);
- const runAgent=async()=>{
-   setBusy(true);setError('');setAgent(null);
-   try{setAgent(await request<AgentResponse>('api/v1/agent',{method:'POST',body:JSON.stringify({prompt:agentPrompt})}));void refresh()}
-   catch(e){setError(e instanceof Error?e.message:'Unexpected error')}finally{setBusy(false)}
- };
+ const [chatSeed,setChatSeed]=useState<ChatSeed|null>(null);
  const refresh=useCallback(async()=>{
    const [history,ver,health]=await Promise.allSettled([request<Calculation[]>('api/v1/history'),request<Version>('api/v1/version'),request<{status:string}>('health/ready')]);
    if(history.status==='fulfilled')setItems(history.value);
@@ -63,12 +58,8 @@ export default function Home(){
      <div className="scientific-controls"><label>OPERATION<select value={operation} onChange={e=>setOperation(e.target.value)}>{['sqrt','power','percent','sin','cos','tan','log10','ln','factorial'].map(v=><option key={v}>{v}</option>)}</select></label><label>ANGLE MODE<select value={angle} onChange={e=>setAngle(e.target.value)}><option value="degrees">Degrees</option><option value="radians">Radians</option></select></label>{['power','percent'].includes(operation)&&<label>SECOND VALUE<input type="number" value={second} onChange={e=>setSecond(e.target.value)}/></label>}<button className="primary" disabled={busy||!expression} onClick={()=>void perform()}>{busy?'Calculating...':'Run calculation'} <ArrowRight size={18}/></button></div>}
     {result&&<div className="result-foot"><span>Result validated by FastAPI</span><button onClick={()=>void copy()}>{copied?<Check size={16}/>:<Copy size={16}/>} {copied?'Copied':'Copy'}</button></div>}</div>
     <div className="right-rail"><div className="insight-card"><div className="insight-icon"><Terminal size={20}/></div><h3>Built for CI/CD</h3><p>Every calculation travels through a separately deployed Next.js frontend and FastAPI service.</p><div className="mini-chain"><span>UI</span><ArrowRight size={15}/><span>REST</span><ArrowRight size={15}/><span>API</span></div></div><div className="help-card"><h3>Quick tips</h3><p>Use parentheses for precedence and the scientific mode for advanced mathematical functions.</p><button onClick={()=>setTab('status')}>View deployment status <ArrowRight size={15}/></button></div></div></div>}
-   {tab==='ai'&&<div className="panel ai-panel"><div className="ai-symbol"><Sparkles size={29}/></div><h2>Math in your own words.</h2><p>Try “What is 15% of 200?” or “Dinner was $850 for 5 people. Add an 18% tip and split it evenly.”</p><textarea aria-label="Question for the AI assistant" value={agentPrompt} maxLength={500} onChange={e=>setAgentPrompt(e.target.value)} rows={4} placeholder="Ask a math question..."/><button className="primary" disabled={busy||!agentPrompt.trim()} onClick={()=>void runAgent()}>{busy?'Working...':'Ask'} <ArrowRight size={18}/></button>
-    {agent&&<div className="ai-result"><small>ANSWER</small>{agent.result!==null&&<strong>{prettify(agent.result)}</strong>}<p className="agent-answer">{agent.answer}</p>
-     {agent.steps.length>0&&<ol className="agent-steps">{agent.steps.map((s,i)=><li key={i} className={s.error?'step-error':''}><Wrench size={14}/><code>{s.tool}({Object.values(s.arguments).map(v=>String(v)).join(', ')})</code><span>→ {s.error?String(s.output.error??'error'):typeof s.output.result==='number'?prettify(s.output.result):JSON.stringify(s.output)}</span></li>)}</ol>}
-     {agent.provider==='rules'?<p className="note">Answered by the basic assistant{agent.fallback_reason==='rate_limited'?' because you reached the AI limit for now':agent.fallback_reason?' because the AI is unavailable right now':''}.</p>:agent.provider&&<p className="note">{agent.steps.length} tool call{agent.steps.length===1?'':'s'} · {agent.provider} / {agent.model} · {agent.tokens_used} tokens</p>}</div>}
-    <p className="note">The assistant can only use the calculator tools. It cannot browse, run code or reach other systems.</p></div>}
-   {tab==='history'&&<div className="panel history-panel"><div className="section-head"><strong>Recent calculations <span className="muted">({items.length})</span></strong><div><button className="secondary" onClick={()=>void refresh()}><RefreshCcw size={16}/> Refresh</button><button className="secondary danger" onClick={()=>void clear()}><Trash2 size={16}/> Clear all</button></div></div><div className="history-list">{items.length?items.map(item=><button key={item.id} className="history-item" onClick={()=>{setTab(item.mode);setExpression(item.expression);setPrompt(item.original_input||'');setResult(item);if(item.mode==='ai'){setAgentPrompt(item.original_input||'');setAgent({answer:item.explanation||'',steps:[],provider:'',model:'',tokens_used:0,result:item.result,id:item.id})}}}><div><small>{item.mode.toUpperCase()} · {new Date(item.created_at).toLocaleString()}</small><span>{item.expression}</span></div><strong>{prettify(item.result)}</strong></button>):<div className="empty-state">No calculations yet. Complete your first calculation to create history.</div>}</div></div>}
+   {tab==='ai'&&<AssistantChat seed={chatSeed} onAnswered={()=>void refresh()} onError={setError}/>}
+   {tab==='history'&&<div className="panel history-panel"><div className="section-head"><strong>Recent calculations <span className="muted">({items.length})</span></strong><div><button className="secondary" onClick={()=>void refresh()}><RefreshCcw size={16}/> Refresh</button><button className="secondary danger" onClick={()=>void clear()}><Trash2 size={16}/> Clear all</button></div></div><div className="history-list">{items.length?items.map(item=><button key={item.id} className="history-item" onClick={()=>{setTab(item.mode);setExpression(item.expression);setPrompt(item.original_input||'');setResult(item);if(item.mode==='ai')setChatSeed({question:item.original_input||item.expression,answer:item.explanation||'',result:item.result})}}><div><small>{item.mode.toUpperCase()} · {new Date(item.created_at).toLocaleString()}</small><span>{item.expression}</span></div><strong>{prettify(item.result)}</strong></button>):<div className="empty-state">No calculations yet. Complete your first calculation to create history.</div>}</div></div>}
    {tab==='status'&&<div className="status-grid"><div className="panel status-panel"><h3>API health</h3><div className={'status-large '+(online?'healthy':'unhealthy')}>{online?'● READY':'● UNAVAILABLE'}</div><p>Endpoint: /health/ready</p><button className="secondary" onClick={()=>void refresh()}><RefreshCcw size={16}/> Recheck backend</button></div><div className="panel status-panel"><h3>Deployment metadata</h3><dl><dt>Version</dt><dd>{version?.version||'Unavailable'}</dd><dt>Commit</dt><dd>{version?.commit||'—'}</dd><dt>Environment</dt><dd>{version?.environment||'—'}</dd><dt>Last checked</dt><dd>{new Date().toLocaleString()}</dd></dl></div></div>}
    <footer className="footer">INTELLIGENT CALCULATOR <span>·</span> FULL-STACK DELIVERY LAB <span>·</span> NEXT.JS + FASTAPI + FASTMCP + JENKINS</footer>
    </section></main></div>;
