@@ -14,3 +14,6 @@ AGENT_MAX_TOKENS = int(os.getenv("AGENT_MAX_TOKENS", "20000"))
 AGENT_RATE_PER_MINUTE = int(os.getenv("AGENT_RATE_PER_MINUTE", "5"))
 AGENT_RATE_PER_DAY = int(os.getenv("AGENT_RATE_PER_DAY", "50"))
 AGENT_RATE_GLOBAL_PER_DAY = int(os.getenv("AGENT_RATE_GLOBAL_PER_DAY", "500"))
+# Chat: how much earlier conversation the browser may send with each question.
+AGENT_MAX_HISTORY_MESSAGES = int(os.getenv("AGENT_MAX_HISTORY_MESSAGES", "20"))
+AGENT_MAX_HISTORY_CHARS = int(os.getenv("AGENT_MAX_HISTORY_CHARS", "8000"))

@@ -63,6 +63,8 @@ question ──► Claude plans ──► calculate_expression("850 * 1.18") = 1
 
 The language model decides **which** calculations to run; the MCP calculator tools **do** them. Models are good at planning and unreliable at arithmetic, so the agent is instructed never to calculate on its own. The UI shows every tool call, so each answer can be checked.
 
+- **Chat:** follow-up questions remember the conversation (*"what if 6 people came instead?"*). The browser keeps the chat and sends recent turns with each question; the server stores no conversations, and it rejects malformed or oversized ones (at most 20 earlier messages, alternating user and assistant, with a size cap).
+- **Hands-free voice mode:** tap the microphone once and just talk. Each spoken question is sent after you pause (2, 3 or 5 seconds, your choice; the app runs its own silence timer, because the browser's default cuts speakers off after a short pause) and the answer is read aloud, then it listens for the next one, until you tap the microphone again. The microphone is off while an answer is being read, so it never hears itself. Typed chats stay silent. This uses the browser's built-in speech features (free, no server changes), and microphone access requires HTTPS.
 - **Saved to History:** each answer is stored with the question and the final calculation.
 - **Graceful fallback:** if the model isn't configured, is down, or the visitor has reached the rate limit, a free, offline **rules engine** answers instead, so common questions like *"15% of 200"* keep working. The UI says when this happened.
 
