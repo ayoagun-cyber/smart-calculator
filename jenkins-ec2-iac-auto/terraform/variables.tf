@@ -72,3 +72,8 @@ variable "prod_root_volume_gb" {
   type    = number
   default = 30
 }
+variable "jenkins_public_ssh" {
+  type        = bool
+  default     = false
+  description = "Break-glass: reopen SSH (22) to the Jenkins server from your IP. Normal access is Session Manager."
+}

@@ -75,8 +75,11 @@ resource "aws_security_group" "jenkins" {
   tags        = merge(var.tags, { Name = "${var.name}-sg" })
   lifecycle { create_before_destroy = true }
 }
+# SSH to the Jenkins server is CLOSED to the internet: admin access goes through AWS
+# Session Manager (outbound-only agent, IAM-controlled, logged). Break-glass only:
+#   terraform apply -var jenkins_public_ssh=true
 resource "aws_vpc_security_group_ingress_rule" "ssh" {
-  for_each          = toset(local.effective_ssh_cidrs)
+  for_each          = var.jenkins_public_ssh ? toset(local.effective_ssh_cidrs) : toset([])
   security_group_id = aws_security_group.jenkins.id
   cidr_ipv4         = each.value
   from_port         = 22

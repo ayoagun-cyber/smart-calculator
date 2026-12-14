@@ -15,3 +15,7 @@ output "ssm_start_session" { value = "aws ssm start-session --target ${aws_insta
 output "prod_instance_id" { value = aws_instance.prod.id }
 output "prod_public_ip" { value = aws_eip.prod.public_ip }
 output "prod_private_ip" { value = aws_instance.prod.private_ip }
+output "jenkins_ui_tunnel" {
+  value       = "aws ssm start-session --target ${aws_instance.jenkins.id} --document-name AWS-StartPortForwardingSession --parameters portNumber=8080,localPortNumber=8080"
+  description = "Opens http://localhost:8080 to the Jenkins UI through Session Manager."
+}
