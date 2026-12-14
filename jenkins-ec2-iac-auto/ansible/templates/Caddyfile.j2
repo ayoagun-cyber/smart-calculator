@@ -9,10 +9,10 @@
 	# Browsers don't send a server name (SNI) when you browse to a bare IP address, and on EC2
 	# the public Elastic IP is translated to the private IP, so Caddy can't tell which
 	# certificate to use. This tells it: when no name is given, use the public-IP certificate.
-	default_sni {{ ansible_host }}
+	default_sni {{ public_ip }}
 }
 
-{{ ansible_host }} {
+{{ public_ip }} {
 	tls {
 		issuer acme {
 			profile shortlived

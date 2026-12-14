@@ -53,11 +53,26 @@ ansible-playbook -i inventory.ini site.yml
 
 Ansible installs Jenkins LTS, Java 21, Docker Engine/Buildx, Compose v2 plugin, Git, Terraform CLI, Helm 3 and kubectl. EC2 Ubuntu 24.04 may need a minute for first boot. Jenkins may need a minute to initialize.
 
-## 3. Access Jenkins securely
+## 3. Access Jenkins securely (AWS Session Manager, no open SSH port)
+
+The Jenkins server has no inbound SSH. Install the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) for the AWS CLI, then:
 
 ```bash
-ssh -i "$HOME/.ssh/intelligent-calculator-jenkins" -L 8080:127.0.0.1:8080 ubuntu@$(cd terraform && terraform output -raw public_ip)
+# Jenkins UI at http://localhost:8080 (keep this running)
+aws ssm start-session --target "$(cd terraform && terraform output -raw instance_id)" \
+  --document-name AWS-StartPortForwardingSession --parameters '{"portNumber":["8080"],"localPortNumber":["8080"]}'
 ```
+
+For a shell (and for Ansible), add this to `~/.ssh/config`, then `ssh <instance-id>`:
+
+```
+Host i-*
+  User ubuntu
+  IdentityFile ~/.ssh/intelligent-calculator-jenkins
+  ProxyCommand sh -c "aws ssm start-session --target %h --document-name AWS-StartSSHSession --parameters 'portNumber=%p'"
+```
+
+`scripts/create_inventory.sh` already lists the Jenkins server by instance ID. Emergency only: `terraform apply -var jenkins_public_ssh=true` reopens SSH from your IP.
 
 Open `http://localhost:8080` locally. On the EC2 host retrieve the unlock password with `sudo cat /var/lib/jenkins/secrets/initialAdminPassword`.
 

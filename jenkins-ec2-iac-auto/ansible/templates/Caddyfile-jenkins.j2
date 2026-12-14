@@ -7,10 +7,10 @@
 {
 	# Browsers and clients send no server name (SNI) for an IP address, and the Elastic IP
 	# is NAT-ed to a private IP, so tell Caddy which certificate to use by default.
-	default_sni {{ ansible_host }}
+	default_sni {{ public_ip }}
 }
 
-{{ ansible_host }} {
+{{ public_ip }} {
 	tls {
 		issuer acme {
 			profile shortlived
