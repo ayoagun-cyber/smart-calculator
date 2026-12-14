@@ -4,7 +4,8 @@ from uuid import uuid4
 from fastapi import FastAPI, Depends, HTTPException, Header, Query, Request
 from app.trace import trace, request_id
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from typing import Literal
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, delete, text
 from sqlalchemy.orm import Session
 from app.config import BUILD_VERSION, COMMIT_SHA, ENVIRONMENT, HISTORY_LIMIT
@@ -16,6 +17,7 @@ from fastmcp import Client
 from app.agent import AgentLimitError, AgentLimits, AgentProviderError, build_provider, run_agent
 from app.config import AGENT_MAX_PROMPT_CHARS, AGENT_MAX_STEPS, AGENT_MAX_TOKENS, AGENT_MAX_TOOL_CALLS
 from app.config import AGENT_RATE_GLOBAL_PER_DAY, AGENT_RATE_PER_DAY, AGENT_RATE_PER_MINUTE
+from app.config import AGENT_MAX_HISTORY_CHARS, AGENT_MAX_HISTORY_MESSAGES
 from app.ratelimit import AgentRateLimiter, RateLimited
 
 @asynccontextmanager
@@ -57,8 +59,28 @@ class ScientificRequest(BaseModel):
     angle_mode: str='degrees'
 class AIRequest(BaseModel):
     prompt: str=Field(min_length=1,max_length=500)
+class ChatMessage(BaseModel):
+    role: Literal['user','assistant']
+    content: str=Field(min_length=1,max_length=2000)
+
 class AgentRequest(BaseModel):
     prompt: str=Field(min_length=1,max_length=AGENT_MAX_PROMPT_CHARS)
+    # Earlier turns of the conversation, kept by the browser (the server stores no chats).
+    history: list[ChatMessage]=Field(default_factory=list,max_length=AGENT_MAX_HISTORY_MESSAGES)
+
+    @field_validator('history')
+    @classmethod
+    def check_history(cls, history):
+        # Turns must alternate user/assistant, starting with the user and ending with the
+        # assistant, so the new prompt is the user's next turn. This is also what Claude expects.
+        for i, message in enumerate(history):
+            if message.role != ('user' if i % 2 == 0 else 'assistant'):
+                raise ValueError('history must alternate user and assistant messages, starting with user')
+        if history and history[-1].role != 'assistant':
+            raise ValueError('history must end with an assistant message')
+        if sum(len(m.content) for m in history) > AGENT_MAX_HISTORY_CHARS:
+            raise ValueError('conversation is too long; start a new chat')
+        return history
 
 def save(db,session,mode,expression,result,original_input=None,explanation=None):
     trace('DATABASE', 'Saving calculation', mode=mode, expression=expression, result=result, original_input=original_input, explanation=explanation)
@@ -139,7 +161,7 @@ async def agent_calculate(payload:AgentRequest,provider=Depends(agent_provider),
     """The AI Assistant. A language model plans the steps and MCP calculator tools do the math.
     If the model is unavailable (not configured, rate limited or down), the free rules engine answers
     instead, so common questions like "15% of 200" keep working. Answers are saved to History."""
-    trace('FASTAPI', 'Assistant request received', prompt_chars=len(payload.prompt))
+    trace('FASTAPI', 'Assistant request received', prompt_chars=len(payload.prompt), history_messages=len(payload.history))
     fallback_reason = None
     if provider is None:
         fallback_reason = "not_configured"
@@ -158,7 +180,8 @@ async def agent_calculate(payload:AgentRequest,provider=Depends(agent_provider),
     if fallback_reason is None:
         limits = AgentLimits(max_steps=AGENT_MAX_STEPS, max_tool_calls=AGENT_MAX_TOOL_CALLS, max_tokens=AGENT_MAX_TOKENS)
         try:
-            result = await run_agent(payload.prompt, provider, limits)
+            history = [m.model_dump() for m in payload.history]
+            result = await run_agent(payload.prompt, provider, limits, history)
             response = {"answer":result.answer,"steps":result.steps,"provider":provider.name,"model":provider.model,"tokens_used":result.tokens_used}
         except AgentLimitError as exc:
             raise HTTPException(status_code=422,detail={"code":"AGENT_LIMIT","message":str(exc)}) from exc
