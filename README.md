@@ -87,7 +87,7 @@ The agent's tests use a scripted fake model, so CI needs no API key and costs no
 Every push to `main` is tested, built and deployed automatically. The build server and the production server are separate EC2 instances, and both are created from code.
 
 ```
-git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test ─► build ─► Amazon ECR
+git push ─► GitHub ── signed webhook (HTTPS) ─► Jenkins server ─► test ─► build ─► Amazon ECR
                                                 │
                                                 └─ deploy over SSH (private network) ─► Prod server ─► health check
 ```
@@ -97,7 +97,7 @@ git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test 
 | Private IP | `10.42.1.138` | `10.42.1.20` |
 | Public IP | Fixed (Elastic IP) | Fixed (Elastic IP) |
 | Runs | Jenkins, Docker, build tools | Caddy (HTTPS) and Docker: frontend, backend, PostgreSQL |
-| Inbound | SSH from the admin IP only | **443 (HTTPS)** and 80 (redirect to HTTPS) from anywhere; SSH from the Jenkins security group and the admin IP |
+| Inbound | **443 from GitHub's webhook IPs only** (one path: `/github-webhook/`); 80 for certificate renewal; SSH from the admin IP | **443 (HTTPS)** and 80 (redirect to HTTPS) from anywhere; SSH from the Jenkins security group and the admin IP |
 
 **1. Provision the infrastructure (Terraform).** [`jenkins-ec2-iac-auto/terraform`](jenkins-ec2-iac-auto/terraform) builds a dedicated VPC, public subnet, internet gateway and route table, then two Ubuntu 24.04 servers, each with its own security group, IAM role (SSM access), Elastic IP, encrypted disk and IMDSv2 required. Terraform state is kept in a versioned, encrypted S3 bucket with state locking.
 
@@ -110,7 +110,8 @@ git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test 
 | `calculator-backend` | `Intelligent-Calculator-Backend/Jenkinsfile` | Checkout → **test (pytest)** → build image → push to ECR → deploy API + PostgreSQL + agent settings to prod → `/health/ready` check |
 | `calculator-frontend` | `Intelligent-Calculator-Frontend/Jenkinsfile` | Checkout → **test (typecheck + Vitest)** → build image → push to ECR → deploy web app to prod → HTTP check |
 
-- **Automatic:** Jenkins polls GitHub every 5 minutes (outbound only, so Jenkins stays private) and starts a build when there is a new commit.
+- **Automatic and instant:** a GitHub webhook tells Jenkins about each push within seconds.
+- **Only what changed is rebuilt:** each job watches only its own folder (Git "included regions"), so a frontend change builds only the frontend, and a docs or infrastructure change builds neither.
 - **Tests gate the deploy:** tests run in throwaway containers before anything is built. If one fails, nothing is pushed or deployed, and prod keeps running the last good version.
 - **Traceable:** images are tagged with both the commit SHA and `latest`, so any deploy can be traced back to the exact commit.
 - On prod, the containers share a Docker network, and the frontend reaches the API by container name.
@@ -118,7 +119,8 @@ git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test 
 **Security choices**
 
 - **Build and production are separated.** A compromise of the build server is not direct control of production, and production secrets (like the Claude API key) never sit on the build server.
-- The Jenkins server has **no inbound ports except SSH from the admin IP**. Its UI (port 8080) is reached through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 ...`
+- **The webhook is guarded by three locks.** (1) Network: port 443 on the Jenkins server is open only to GitHub's published webhook IP ranges, which Terraform reads from GitHub's API on every run. (2) Application: Caddy forwards only `POST /github-webhook/` (1 MB limit) and answers 404 to everything else, so the Jenkins UI and login are never exposed. (3) Authenticity: GitHub signs each delivery with a shared secret (HMAC) that Jenkins verifies. A delivery can only say "check for new code"; Jenkins then fetches the code from GitHub itself.
+- The Jenkins UI (port 8080) is reached only through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 ...`
 - **HTTPS is the only way into the app.** Caddy terminates TLS on prod with a free Let's Encrypt certificate issued for the server's IP address (Let's Encrypt's six-day "shortlived" profile, renewed automatically), adds security headers, and forwards to the app. Port 80 only redirects to HTTPS.
 - The app containers are bound to `127.0.0.1`, so they can't be reached from the network even if a firewall rule were opened by mistake; ports 3000 and 8000 are also closed in the security group. API docs are reached through an SSH tunnel.
 - Prod accepts SSH **only from the Jenkins security group** (deploys) and the admin IP (`/32`), detected automatically by Terraform.
@@ -135,6 +137,9 @@ git push ─► GitHub ◄─ polled every 5 min ─ Jenkins server ─► test 
 - Running the build and the deploy on one host as two different Linux users needs per-user lock files.
 - The session cookie was marked `Secure` in production, but prod was still plain HTTP, so browsers silently dropped it. Every request got a new session: History looked empty and the per-visitor rate limit never triggered. Neither bug appeared locally, because dev mode didn't set the flag. The cookie is now `Secure` whenever the visitor is actually on HTTPS.
 - HTTPS on a bare IP failed even after the certificate was issued: browsers send no server name (SNI) for an IP address, and on EC2 the Elastic IP is 1:1 NAT-ed to a private IP, so Caddy couldn't pick a certificate. Setting `default_sni` to the public IP fixed it.
+- Restricting 443 to GitHub blocked Let's Encrypt's default check (TLS-ALPN on 443), so the Jenkins server validates over port 80 (HTTP-01) instead.
+- AWS rejects an apostrophe in a security group rule description. Terraform created the other rules and reported the error at the end of the output, where it was easy to miss.
+- Jenkins checks a push against the path filter recorded by the job's *last build*, so a changed filter only takes effect after one manual build.
 - A stopped EC2 instance reports no public IP, and Terraform planned to rebuild the whole server over it. Reading every plan before applying caught it; a `lifecycle { ignore_changes }` rule now prevents it.
 
 ## Skills this project covers
