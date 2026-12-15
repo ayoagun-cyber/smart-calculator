@@ -203,6 +203,8 @@ export default function AssistantChat({ onAnswered, onError, seed }: {
             {t.response && t.response.steps.length > 0 && <ol className="agent-steps">{t.response.steps.map((s, j) =>
               <li key={j} className={s.error ? 'step-error' : ''}><Wrench size={14}/><code>{s.tool}({Object.values(s.arguments).map(v => String(v)).join(', ')})</code>
                 <span>→ {s.error ? String(s.output.error ?? 'error') : typeof s.output.result === 'number' ? prettify(s.output.result) : JSON.stringify(s.output)}</span></li>)}</ol>}
+            {t.response && t.response.provider && t.response.provider !== 'rules' && <p className="bubble-meta">
+              {t.response.provider === 'ollama' ? 'Local model' : 'Claude'} · {t.response.model} · {t.response.steps.length} tool call{t.response.steps.length === 1 ? '' : 's'} · {t.response.tokens_used} tokens</p>}
             {t.response?.provider === 'rules' && <p className="note">Answered by the basic assistant{t.response.fallback_reason === 'rate_limited' ? ' because you reached the AI limit for now' : t.response.fallback_reason ? ' because the AI is unavailable right now' : ''}. It doesn’t remember the conversation.</p>}
           </div>)}
       {busy && voice === 'off' && <div className="bubble assistant thinking">Working…</div>}

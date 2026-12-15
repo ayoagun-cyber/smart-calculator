@@ -23,3 +23,5 @@
 @media(prefers-reduced-motion:reduce){.voice-banner.listening .voice-dot{animation:none}}
 
 .pause-select{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#99a9bb}.pause-select select{background:#0e1724;border:1px solid var(--border);border-radius:8px;color:var(--text);padding:8px 6px}
+
+.bubble .bubble-meta{margin-top:10px;font-size:11px;color:#7fa39c;letter-spacing:.3px}
