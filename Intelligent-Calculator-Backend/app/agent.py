@@ -2,8 +2,8 @@
 
 The language model plans the steps; the MCP calculator tools do every piece of math.
 Providers are pluggable: each one only has to turn a conversation into the next
-model turn (text and/or tool calls). Adding OpenAI or Ollama later means adding a
-provider class here, not changing the agent loop or the API.
+model turn (text and/or tool calls). Two are built in: Claude (hosted, the default)
+and Ollama (a local model). Pick one with LLM_PROVIDER=claude or LLM_PROVIDER=ollama.
 """
 from __future__ import annotations
 
@@ -158,6 +158,78 @@ class _ClaudeConversation:
         })
 
 
+# ---------------------------------------------------------------- Ollama provider (local models)
+class OllamaProvider:
+    """A model running on your own machine through Ollama (https://ollama.com).
+
+    Nothing leaves the machine: no API key, no per-question cost. Small models such as
+    qwen2.5:3b are good enough to plan calculator steps; the tools still do all the math,
+    and the same allowlist and limits apply.
+    """
+    name = "ollama"
+
+    def __init__(self, base_url: str, model: str, transport: Any = None, timeout: float = 120.0):
+        import httpx
+
+        self._httpx = httpx
+        self.model = model
+        # transport lets tests replace the network with a fake Ollama.
+        self.client = httpx.AsyncClient(base_url=base_url.rstrip("/"), timeout=timeout, transport=transport)
+
+    def conversation(self, system: str, prompt: str, tools: list[Any],
+                     history: list[dict[str, str]] | None = None) -> "_OllamaConversation":
+        return _OllamaConversation(self, system, prompt, tools, history)
+
+
+class _OllamaConversation:
+    def __init__(self, provider: OllamaProvider, system: str, prompt: str, tools: list[Any],
+                 history: list[dict[str, str]] | None = None):
+        self.p = provider
+        self.messages: list[dict[str, Any]] = [{"role": "system", "content": system}] + [
+            {"role": m["role"], "content": m["content"]} for m in (history or [])
+        ] + [{"role": "user", "content": prompt}]
+        self.tools = [
+            {"type": "function", "function": {"name": t.name, "description": t.description or "", "parameters": t.input_schema}}
+            for t in tools
+        ]
+        self._call_counter = 0
+
+    async def next_turn(self) -> ModelTurn:
+        try:
+            r = await self.p.client.post("/api/chat", json={
+                "model": self.p.model, "messages": self.messages, "tools": self.tools,
+                "stream": False, "options": {"temperature": 0},
+            })
+            r.raise_for_status()
+            data = r.json()
+        except (self.p._httpx.HTTPError, ValueError) as exc:
+            trace("AGENT", "Provider error", provider="ollama", error_type=type(exc).__name__)
+            raise AgentProviderError("The local AI model isn't reachable. Is Ollama running?") from exc
+
+        message = data.get("message") or {}
+        calls: list[ToolCall] = []
+        for raw in message.get("tool_calls") or []:
+            fn = raw.get("function") or {}
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):  # some small models return arguments as a JSON string
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+            self._call_counter += 1
+            calls.append(ToolCall(id=f"ollama-{self._call_counter}", name=str(fn.get("name", "")), arguments=dict(args)))
+
+        # Ollama expects the assistant turn (with its tool calls) back in the history.
+        self.messages.append({"role": "assistant", "content": message.get("content") or "",
+                              **({"tool_calls": message["tool_calls"]} if message.get("tool_calls") else {})})
+        tokens = int(data.get("prompt_eval_count") or 0) + int(data.get("eval_count") or 0)
+        return ModelTurn(text=message.get("content") or "", tool_calls=calls, tokens_used=tokens)
+
+    def add_tool_results(self, results: list[tuple[ToolCall, str, bool]]) -> None:
+        for call, output, _is_error in results:
+            self.messages.append({"role": "tool", "tool_name": call.name, "content": output})
+
+
 # ---------------------------------------------------------------- provider factory
 def build_provider() -> Provider | None:
     """Return the configured provider, or None when the agent is not set up."""
@@ -167,6 +239,9 @@ def build_provider() -> Provider | None:
         if not api_key:
             return None
         return ClaudeProvider(api_key=api_key, model=os.getenv("LLM_MODEL", "claude-haiku-5-5"))
+    if provider == "ollama":
+        return OllamaProvider(base_url=os.getenv("OLLAMA_URL", "http://localhost:11434"),
+                              model=os.getenv("LLM_MODEL", "qwen2.5:3b"))
     return None
 
 

@@ -69,8 +69,9 @@ The language model decides **which** calculations to run; the MCP calculator too
 - **Graceful fallback:** if the model isn't configured, is down, or the visitor has reached the rate limit, a free, offline **rules engine** answers instead, so common questions like *"15% of 200"* keep working. The UI says when this happened.
 
 - **Endpoint:** `POST /api/v1/agent` with `{"prompt": "..."}` returns the answer, every tool call with its inputs and outputs, and the tokens used.
-- **Code:** [`app/agent.py`](Intelligent-Calculator-Backend/app/agent.py). The agent loop is provider-agnostic: Claude is built in, and another provider (OpenAI, or a local model through Ollama) is one class away.
+- **Code:** [`app/agent.py`](Intelligent-Calculator-Backend/app/agent.py). The agent loop is provider-agnostic: Claude (hosted) and Ollama (local) are built in, and another provider is one class away.
 - **Model:** Claude Haiku by default, which is fast and costs a fraction of a cent per question. Change it with `LLM_MODEL`.
+- **Or a local model:** set `LLM_PROVIDER=ollama` to run the same agent (same tools, limits, chat and voice) on a small model on your own machine through [Ollama](https://ollama.com), `qwen2.5:3b` by default. Nothing leaves the computer and there is no per-question cost. Answers are less reliable than Claude's on complex questions, so production stays on Claude. To try it: install Ollama, run `ollama pull qwen2.5:3b`, then start the backend with `scripts\run-backend-ollama.ps1`.
 
 **Securing the agent**
 
