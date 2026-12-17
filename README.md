@@ -110,12 +110,13 @@ git push ─► GitHub ── signed webhook (HTTPS) ─► Jenkins server ─�
 
 | Job | Script path | Stages |
 |---|---|---|
-| `calculator-backend` | `Intelligent-Calculator-Backend/Jenkinsfile` | Checkout → **test (pytest)** → build image → push to ECR → deploy API + PostgreSQL + agent settings to prod → `/health/ready` check |
-| `calculator-frontend` | `Intelligent-Calculator-Frontend/Jenkinsfile` | Checkout → **test (typecheck + Vitest)** → build image → push to ECR → deploy web app to prod → HTTP check |
+| `calculator-backend` | `Intelligent-Calculator-Backend/Jenkinsfile` | Checkout → **test (pytest)** → **dependency audit (pip-audit)** → build image → push to ECR → deploy API + PostgreSQL + agent settings to prod → `/health/ready` check |
+| `calculator-frontend` | `Intelligent-Calculator-Frontend/Jenkinsfile` | Checkout → **test (typecheck + Vitest)** → **dependency audit (npm audit)** → build image → push to ECR → deploy web app to prod → HTTP check |
 
 - **Automatic and instant:** a GitHub webhook tells Jenkins about each push within seconds.
 - **Only what changed is rebuilt:** each job watches only its own folder (Git "included regions"), so a frontend change builds only the frontend, and a docs or infrastructure change builds neither.
 - **Tests gate the deploy:** tests run in throwaway containers before anything is built. If one fails, nothing is pushed or deployed, and prod keeps running the last good version.
+- **Vulnerable dependencies gate the deploy too:** pip-audit and npm audit check every package, including dev tools, because those run on the build server. A known vulnerability (high or critical, for npm) fails the build before an image exists.
 - **Traceable:** images are tagged with both the commit SHA and `latest`, so any deploy can be traced back to the exact commit.
 - On prod, the containers share a Docker network, and the frontend reaches the API by container name.
 
@@ -132,6 +133,7 @@ git push ─► GitHub ── signed webhook (HTTPS) ─► Jenkins server ─�
 - Locally, the Claude key is loaded from a Bitwarden vault at startup, never stored on disk.
 - **Secrets are blocked from the repo twice:** a gitleaks pre-commit hook on the laptop, and GitHub push protection on the server side.
 - ECR scans every image for known vulnerabilities on push.
+- The AWS account ID isn't hardcoded in the pipelines. Each build looks it up from the ECR credential (`sts get-caller-identity`, which needs no extra IAM permission).
 
 **Lessons learned building it**
 
@@ -143,6 +145,7 @@ git push ─► GitHub ── signed webhook (HTTPS) ─► Jenkins server ─�
 - Restricting 443 to GitHub blocked Let's Encrypt's default check (TLS-ALPN on 443), so the Jenkins server validates over port 80 (HTTP-01) instead.
 - AWS rejects an apostrophe in a security group rule description. Terraform created the other rules and reported the error at the end of the output, where it was easy to miss.
 - Jenkins checks a push against the path filter recorded by the job's *last build*, so a changed filter only takes effect after one manual build.
+- The first run of the new npm audit stage failed the build: Vitest 3, a test-only tool, pulled in a version of tinypool with two critical prototype-pollution-to-RCE advisories. Production dependencies were clean, but dev tools run on the build server, so it still mattered. Upgrading to Vitest 5 fixed all three findings with no test changes.
 - A stopped EC2 instance reports no public IP, and Terraform planned to rebuild the whole server over it. Reading every plan before applying caught it; a `lifecycle { ignore_changes }` rule now prevents it.
 
 ## Skills this project covers

@@ -26,7 +26,6 @@ pipeline {
   }
   environment {
     AWS_REGION = 'us-east-1'
-    ECR_REGISTRY = '983829774214.dkr.ecr.us-east-1.amazonaws.com'
     ECR_REPOSITORY = 'calculator/backend'
     PROD_HOST = '10.42.1.20'  // prod server's fixed private IP (see terraform prod.tf)
     CONTAINER_NAME = 'calculator-backend'
@@ -37,6 +36,23 @@ pipeline {
       steps {
         checkout scm
         script {
+          // The AWS account ID is looked up at run time instead of being hardcoded in Git.
+          // sts get-caller-identity needs no IAM permission, so the ECR-only key is enough.
+          withCredentials([usernamePassword(credentialsId: 'aws-ecr', usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+            def accountId = sh(returnStdout: true, script: '''#!/usr/bin/env bash
+              set -euo pipefail
+              docker run --rm \\
+                -e AWS_ACCESS_KEY_ID \\
+                -e AWS_SECRET_ACCESS_KEY \\
+                -e AWS_DEFAULT_REGION="$AWS_REGION" \\
+                public.ecr.aws/aws-cli/aws-cli:latest \\
+                sts get-caller-identity --query Account --output text
+            ''').trim()
+            if (!(accountId ==~ /\d{12}/)) {
+              error('Could not read the AWS account ID from the aws-ecr credential.')
+            }
+            env.ECR_REGISTRY = "${accountId}.dkr.ecr.${env.AWS_REGION}.amazonaws.com"
+          }
           env.SHORT_SHA = sh(script: 'git rev-parse --short=12 HEAD', returnStdout: true).trim()
           env.IMAGE_SHA = "${env.ECR_REGISTRY}/${env.ECR_REPOSITORY}:${env.SHORT_SHA}"
           env.IMAGE_LATEST = "${env.ECR_REGISTRY}/${env.ECR_REPOSITORY}:latest"
@@ -55,6 +71,20 @@ pipeline {
             -v "$WORKSPACE/Intelligent-Calculator-Backend:/src:ro" \
             python:3.12-slim \
             sh -c 'cp -r /src /tmp/app && cd /tmp/app && pip install --quiet --no-cache-dir ".[dev]" && pytest -q -p no:cacheprovider'
+        '''
+      }
+    }
+
+    stage('Dependency audit') {
+      // Checks every Python package (app and dev tools) against known-vulnerability databases
+      // with pip-audit. A known vulnerability fails the build, so nothing is built or deployed.
+      steps {
+        sh '''#!/usr/bin/env bash
+          set -euo pipefail
+          docker run --rm \
+            -v "$WORKSPACE/Intelligent-Calculator-Backend:/src:ro" \
+            python:3.12-slim \
+            sh -c 'cp -r /src /tmp/app && cd /tmp/app && pip install --quiet --no-cache-dir ".[dev]" && pip-audit --progress-spinner off --skip-editable'
         '''
       }
     }
